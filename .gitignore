@@ -1,0 +1,17 @@
+# Rust / Cargo
+/src-tauri/target/
+
+# Tauri 生成的 schema（构建时自动生成）
+/src-tauri/gen/schemas/
+
+# 前端构建产物 / 依赖
+node_modules/
+dist/
+
+# 临时文件
+*.tmp
+*.log
+
+# 系统文件
+Thumbs.db
+.DS_Store

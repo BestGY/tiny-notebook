@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小小记录本</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<main data-component="app-shell">
+
+  <!-- SCREEN: Setup (First Run) -->
+  <section id="screen-setup" class="screen" data-component="screen-setup">
+    <div data-component="auth-card">
+      <div class="auth-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+      <h1 class="auth-title">设置主密码</h1>
+      <p class="auth-subtitle">主密码是打开小小记录本的唯一凭证</p>
+
+      <div data-component="warning-box">
+        <span class="warn-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+        <strong>主密码无法找回，请务必牢记！</strong><br>
+        遗忘主密码将导致所有记录永久丢失，没有任何恢复途径。
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">主密码</label>
+        <div class="input-wrap">
+          <input id="setup-pw" class="form-input" type="password"
+                 placeholder="至少 8 位" autocomplete="off" spellcheck="false">
+          <button class="pw-toggle" data-toggle="setup-pw" title="显示/隐藏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        </div>
+        <div data-component="strength-bar"><div class="bar" id="setup-str-bar"></div></div>
+        <div class="form-hint" id="setup-str-hint"></div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">确认密码</label>
+        <div class="input-wrap">
+          <input id="setup-confirm" class="form-input" type="password"
+                 placeholder="再次输入主密码" autocomplete="off" spellcheck="false">
+          <button class="pw-toggle" data-toggle="setup-confirm" title="显示/隐藏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        </div>
+      </div>
+
+      <label data-component="checkbox-row">
+        <input type="checkbox" id="setup-backup">
+        <span>我已了解需自行安全备份此文件，遗忘主密码数据不可恢复</span>
+      </label>
+
+      <div class="msg" id="setup-msg"></div>
+
+      <button class="btn btn-primary btn-full" id="btn-setup">创建小小记录本</button>
+
+      <p class="footer-note">
+        数据仅保存在本机<span>·</span>零联网<span>·</span>零遥测
+      </p>
+    </div>
+  </section>
+
+  <!-- SCREEN: Unlock -->
+  <section id="screen-unlock" class="screen" data-component="screen-unlock">
+    <div data-component="auth-card" style="width: 400px;">
+      <div class="auth-icon" style="width: 72px; height: 72px;"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/></svg></div>
+      <h1 class="auth-title">小小记录本</h1>
+      <p class="auth-subtitle">输入主密码解锁</p>
+
+      <div class="form-group">
+        <div class="input-wrap">
+          <input id="unlock-pw" class="form-input" type="password"
+                 placeholder="主密码" autocomplete="off" spellcheck="false"
+                 style="height: 46px; font-size: 15px;">
+          <button class="pw-toggle" data-toggle="unlock-pw" title="显示/隐藏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        </div>
+      </div>
+
+      <div class="msg" id="unlock-msg"></div>
+
+      <button class="btn btn-primary btn-full" id="btn-unlock">解锁</button>
+
+      <div style="text-align:center; margin-top: 12px;">
+        <span id="btn-import-migration" style="font-size: 11px; color: var(--fg-muted); cursor: pointer; text-decoration: underline dotted; opacity: .6;" title="从另一台电脑迁移过来的 .pwpack 文件">导入迁移包</span>
+      </div>
+
+      <div class="footer-note mt-4" style="font-size: 10px; line-height: 1.8;">
+        主密码无法找回<span>|</span>连续错误 5 次将锁定 10 分钟
+      </div>
+
+      <!-- Lock countdown -->
+      <div id="unlock-lockout" style="display:none; margin-top: 16px;">
+        <div data-component="warning-box" style="text-align:center; margin-bottom: 0;">
+          <span class="warn-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+          已锁定，请等待 <strong id="lockout-timer">10:00</strong>
+          <br><span style="font-size:11px; opacity:.7;">重启程序不会重置计时</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCREEN: Editor -->
+  <section id="screen-editor" class="screen" data-component="screen-editor">
+    <div data-component="editor">
+
+      <!-- Title Bar -->
+      <div data-component="title-bar">
+        <span class="title-brand"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> 小小记录本</span>
+        <span class="title-modified" id="editor-modified">最后修改：--</span>
+        <span class="title-spacer"></span>
+        <span class="title-actions">
+          <span data-component="save-status" class="saved" id="save-status">
+            <span>✓</span> 已保存
+          </span>
+          <button class="btn btn-ghost" id="btn-theme" title="切换主题风格">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+          </button>
+          <button class="btn btn-ghost" id="btn-search">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> 搜索 <span class="kbd">Ctrl+F</span>
+          </button>
+          <button class="btn btn-danger-ghost" id="btn-lock">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> 锁定
+          </button>
+        </span>
+      </div>
+
+      <!-- Search Bar -->
+      <div data-component="search-bar" id="search-bar">
+        <div class="search-row">
+          <input class="search-input" id="search-input"
+                 placeholder="输入关键词，回车或点搜索..." autocomplete="off" spellcheck="false">
+          <button class="search-btn" id="btn-search-go" title="搜索" style="width:auto; padding:0 10px; font-size:12px; font-weight:600; color:var(--primary);">搜索</button>
+          <button class="search-btn" id="btn-search-prev" title="上一个">▲</button>
+          <button class="search-btn" id="btn-search-next" title="下一个">▼</button>
+          <button class="search-close" id="btn-search-close" title="关闭">✕</button>
+        </div>
+        <div class="search-meta">
+          <label>
+            <input type="checkbox" id="search-case">
+            区分大小写
+          </label>
+          <span id="search-count"></span>
+        </div>
+      </div>
+
+      <!-- Text Area -->
+      <div data-component="text-area" id="text-area-wrap">
+        <textarea id="editor-text"
+                  placeholder="在这里自由记录账号密码...&#10;&#10;建议格式：&#10;--- 2026-07-28 微信: 账号wx_user 密码 abc123&#10;--- 2026-07-28 QQ: 账号qq_123 密码 xyz789"
+                  spellcheck="false"></textarea>
+        <div id="privacy-overlay"><span>窗口已隐藏，点击继续</span></div>
+      </div>
+
+      <!-- Status Bar -->
+      <div data-component="status-bar">
+        <span class="status-hint" id="char-count">字符数：0</span>
+        <span class="status-hint" style="color: var(--fg-muted);">
+          Ctrl+S 保存 · Ctrl+F 搜索 · Ctrl+L 锁定
+        </span>
+        <span class="status-right">
+          <span id="auto-lock-warn"></span>
+          <span class="status-hint" id="portable-badge" style="display:none; color: var(--primary);">便携模式</span>
+          <span class="status-hint" id="btn-restore" style="display:none; color: var(--fg-muted); cursor:pointer; text-decoration: underline dotted; opacity:.6;" title="从上次解锁时的备份恢复">恢复备份</span>
+          <span class="status-hint" id="btn-export-migration" style="color: var(--fg-muted); cursor:pointer; text-decoration: underline dotted; opacity:.6;" title="打包导出到另一台电脑">导出迁移包</span>
+          <span class="status-hint">AES-256-GCM</span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Migration Password Modal -->
+  <div id="migration-modal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,.6); align-items:center; justify-content:center;">
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:28px 24px; width:360px; box-shadow:0 16px 48px rgba(0,0,0,.4);">
+      <h3 id="migration-modal-title" style="margin:0 0 6px; font-size:15px; font-weight:600; color:var(--fg);">设置迁移密码</h3>
+      <p id="migration-modal-desc" style="margin:0 0 16px; font-size:12px; color:var(--fg-muted); line-height:1.5;">迁移密码用于加密/解密迁移包，至少 8 位。请牢记此密码，导入时需要输入。</p>
+      <div class="form-group" style="margin-bottom:12px;">
+        <input id="migration-pw" class="form-input" type="password" placeholder="迁移密码（至少 8 位）" autocomplete="off" spellcheck="false" style="height:40px;">
+      </div>
+      <div class="form-group" style="margin-bottom:16px;" id="migration-confirm-group">
+        <input id="migration-pw-confirm" class="form-input" type="password" placeholder="确认迁移密码" autocomplete="off" spellcheck="false" style="height:40px;">
+      </div>
+      <div id="migration-modal-msg" class="msg" style="margin-bottom:12px;"></div>
+      <div style="display:flex; gap:10px;">
+        <button class="btn btn-ghost" id="btn-migration-cancel" style="flex:1;">取消</button>
+        <button class="btn btn-primary" id="btn-migration-confirm" style="flex:1;">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div data-component="toast-container" id="toast-container"></div>
+
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

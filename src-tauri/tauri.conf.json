@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-schema-generator/schemas/config.schema.json",
+  "productName": "小小记录本",
+  "version": "1.0.0",
+  "identifier": "com.passwordnote.app",
+  "build": {
+    "frontendDist": "../frontend"
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "publisher": "TinyNotebook",
+    "copyright": "Copyright (c) 2026",
+    "category": "Utility",
+    "shortDescription": "极简加密纯文本记事本",
+    "longDescription": "小小记录本是一款极简的本地加密记事本，采用 AES-256-GCM + Argon2id 加密，零联网、零遥测，所有数据仅保存在本机。",
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "displayLanguageSelector": false,
+        "languages": ["SimpChinese"]
+      }
+    }
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "小小记录本",
+        "width": 960,
+        "height": 680,
+        "minWidth": 640,
+        "minHeight": 420,
+        "center": true,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  }
+}

@@ -528,6 +528,38 @@ extern "system" {
 #[cfg(target_os = "windows")]
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x00000011;
 
+// ── 剪贴板清除（复制即清 R9）───────────────────────────
+// 前端 navigator.clipboard 在窗口失焦时会被 WebView2 拒绝（NotAllowedError），
+// 改由 Rust 侧 Win32 EmptyClipboard 执行；剪贴板被其他程序短暂占用时重试几次。
+#[cfg(target_os = "windows")]
+extern "system" {
+    fn OpenClipboard(h: *const std::ffi::c_void) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn CloseClipboard() -> i32;
+}
+
+#[tauri::command]
+fn clear_clipboard() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        for i in 0..5 {
+            unsafe {
+                if OpenClipboard(std::ptr::null()) != 0 {
+                    EmptyClipboard();
+                    CloseClipboard();
+                    return Ok(());
+                }
+            }
+            if i < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
+        Err("剪贴板正被其他程序占用，已跳过清除".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("当前平台不支持".into())
+}
+
 // ── 单实例保护（零依赖：独占绑定本机回环端口）──────────
 // 两个进程同时编辑会各自缓存明文、后保存者静默覆盖前者 → 拒绝第二实例启动。
 // 用回环端口占用做互斥：进程退出（含崩溃）端口即释放，不会留下失效锁文件；
@@ -770,6 +802,7 @@ pub fn run() {
             restore_preimport_backup,
             change_master_password,
             finish_close,
+            clear_clipboard,
             check_local_update,
             install_update,
         ])

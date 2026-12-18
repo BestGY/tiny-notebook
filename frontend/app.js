@@ -322,12 +322,18 @@ function scheduleClipboardClear() {
   clearTimeout(state.clipboardTimer);
   toast('已复制，30 秒后自动清除剪贴板', 'info');
   state.clipboardTimer = setTimeout(async () => {
+    // 优先走 Rust 侧 Win32 EmptyClipboard：
+    // 窗口失焦时 WebView2 会拒绝 navigator.clipboard 写入（NotAllowedError）
     try {
-      // 用空字符串覆盖剪贴板
+      await invoke('clear_clipboard');
+      toast('剪贴板已自动清除', 'success');
+      return;
+    } catch (e) { /* Rust 失败再退前端 API */ }
+    try {
       await navigator.clipboard.writeText('');
       toast('剪贴板已自动清除', 'success');
-    } catch (e) {
-      toast('剪贴板清除失败', 'warn');
+    } catch (e2) {
+      toast('剪贴板被占用，清除已跳过', 'warn');
     }
   }, 30000);
 }

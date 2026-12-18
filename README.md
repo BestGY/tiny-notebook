@@ -2,6 +2,14 @@
 
 极简本地加密纯文本记事本，基于 Tauri 2 + Rust 构建。零联网、零遥测，所有数据仅保存在本机。
 
+## 界面预览
+
+![编辑器主界面](screenshots/editor.png)
+
+| 设置主密码（首次启动） | 解锁（日常使用） |
+|:---:|:---:|
+| ![设置主密码](screenshots/setup.png) | ![解锁](screenshots/unlock.png) |
+
 ## 特性
 
 - **强加密存储**：AES-256-GCM 认证加密 + Argon2id 密钥派生（64 MB 内存 / 3 轮 / 4 线程）

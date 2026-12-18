@@ -565,6 +565,129 @@ fn flush_on_exit(state: &Mutex<AppState>) {
     pw.zeroize();
 }
 
+// ── 本地更新检测（离线升级）───────────────────────────
+// 用法：把新安装包（文件名含版本号，如 小小记录本_1.2.0_x64-setup.exe）
+// 放到 EXE 同目录（便携安装）或 LOCALAPPDATA\PasswordNote\updates\ 下，
+// 应用启动即提示，确认一键静默覆盖安装（NSIS 同产品升级，无需卸载）。
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    path: String,
+}
+
+/// 从文件名提取 x.y.z 版本号
+fn extract_version(name: &str) -> Option<(u32, u32, u32)> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        if !chars[idx].is_ascii_digit() {
+            idx += 1;
+            continue;
+        }
+        let mut parts: Vec<u32> = Vec::new();
+        let mut cur = String::new();
+        let mut j = idx;
+        while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+            if chars[j] == '.' {
+                if cur.is_empty() {
+                    break;
+                }
+                parts.push(cur.parse::<u32>().ok()?);
+                cur.clear();
+                if parts.len() == 3 {
+                    break;
+                }
+            } else {
+                cur.push(chars[j]);
+            }
+            j += 1;
+        }
+        if !cur.is_empty() && parts.len() < 3 {
+            parts.push(cur.parse::<u32>().ok()?);
+        }
+        if parts.len() == 3 {
+            return Some((parts[0], parts[1], parts[2]));
+        }
+        idx = j.max(idx + 1);
+    }
+    None
+}
+
+fn current_version() -> (u32, u32, u32) {
+    extract_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+}
+
+/// 扫描安装目录与更新目录，返回比当前版本新的安装包（取最新）
+#[tauri::command]
+fn check_local_update() -> Option<UpdateInfo> {
+    let cur = current_version();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    if let Some(d) = dirs::data_local_dir() {
+        let u = d.join("PasswordNote").join("updates");
+        if u.exists() {
+            dirs.push(u);
+        }
+    }
+    let mut best: Option<((u32, u32, u32), PathBuf)> = None;
+    for dir in dirs {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_lowercase();
+            if !lower.ends_with(".exe") || !lower.contains("setup") {
+                continue;
+            }
+            if let Some(v) = extract_version(&name) {
+                if v > cur && best.as_ref().map(|b| v > b.0).unwrap_or(true) {
+                    best = Some((v, path));
+                }
+            }
+        }
+    }
+    best.map(|(v, p)| UpdateInfo {
+        version: format!("{}.{}.{}", v.0, v.1, v.2),
+        path: p.display().to_string(),
+    })
+}
+
+/// 启动安装器（延迟约 2 秒，等本进程退出释放文件锁）静默覆盖安装 → 退出应用
+#[tauri::command]
+fn install_update(app: tauri::AppHandle, package_path: String) -> Result<String, String> {
+    let pkg = PathBuf::from(&package_path);
+    if !pkg.exists() {
+        return Err("安装包不存在或已被移除".into());
+    }
+    // 先把内存中的最新内容落盘
+    if let Some(state) = app.try_state::<Mutex<AppState>>() {
+        flush_on_exit(&state);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = format!(r#"ping -n 3 127.0.0.1 >nul & start "" "{}" /S"#, package_path);
+        std::process::Command::new("cmd")
+            .args(["/C", &script])
+            // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：安装器与本进程解绑
+            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .spawn()
+            .map_err(|e| format!("无法启动安装程序: {e}"))?;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        app.exit(0);
+    });
+    Ok("正在安装更新，应用即将关闭…安装完成后从桌面图标重新打开即可".into())
+}
+
 /// 前端 flush 完成后由后端正式关窗（窗口生命周期由 Rust 侧统一拥有）
 #[tauri::command]
 fn finish_close(app: tauri::AppHandle) -> Result<String, String> {
@@ -647,7 +770,23 @@ pub fn run() {
             restore_preimport_backup,
             change_master_password,
             finish_close,
+            check_local_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("启动失败");
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_version() {
+        assert_eq!(extract_version("小小记录本_1.2.0_x64-setup.exe"), Some((1, 2, 0)));
+        assert_eq!(extract_version("TinyNotebook_10.20.30-setup.exe"), Some((10, 20, 30)));
+        assert_eq!(extract_version("setup.exe"), None);
+        assert_eq!(extract_version("app_1.2.exe"), None);
+        assert!(extract_version("1.1.0").unwrap() < extract_version("1.2.0").unwrap());
+    }
 }

@@ -712,6 +712,7 @@ async function checkBackup() {
     $('btn-restore').style.display = exists ? '' : 'none';
   } catch (e) { /* ignore */ }
   checkPreimport();
+  checkUpdate();
 }
 
 $('btn-restore').addEventListener('click', async () => {
@@ -944,6 +945,47 @@ $('btn-preimport').addEventListener('click', async () => {
     checkPreimport();
   } catch (e) {
     toast(typeof e === 'string' ? e : '回退失败', 'danger');
+  }
+});
+
+
+// ── 本地更新检测：安装包放安装目录或 updates 目录，启动后自动提示 ──
+const updateModal = $('update-modal');
+let updatePkgPath = null;
+
+async function checkUpdate() {
+  try {
+    const info = await invoke('check_local_update');
+    if (info && updateModal.style.display !== 'flex') {
+      updatePkgPath = info.path;
+      $('update-version').textContent = 'v' + info.version;
+      setMsg($('update-msg'), '', '');
+      updateModal.style.display = 'flex';
+    }
+  } catch (e) { /* 无更新或检测失败：静默 */ }
+}
+
+$('btn-update-later').addEventListener('click', () => {
+  updateModal.style.display = 'none';
+});
+updateModal.addEventListener('click', e => {
+  if (e.target === updateModal) updateModal.style.display = 'none';
+});
+
+$('btn-update-now').addEventListener('click', async () => {
+  if (!updatePkgPath) return;
+  const btn = $('btn-update-now');
+  btn.disabled = true;
+  btn.textContent = '正在启动安装...';
+  try {
+    const msg = await invoke('install_update', { packagePath: updatePkgPath });
+    setMsg($('update-msg'), msg, 'success');
+    // 立即锁定内存中的明文，然后交给安装流程退出
+    try { await doLock(false); } catch (e) {}
+  } catch (e) {
+    setMsg($('update-msg'), typeof e === 'string' ? e : '启动安装失败', 'error');
+    btn.disabled = false;
+    btn.textContent = '立即更新';
   }
 });
 

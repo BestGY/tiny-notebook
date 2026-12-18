@@ -758,6 +758,29 @@ fn clear_clipboard() -> Result<(), String> {
     Err("当前平台不支持".into())
 }
 
+/// 防截屏开关：true=窗口对截屏/录屏不可见（默认），false=允许截屏（调试用）
+#[tauri::command]
+fn set_capture_protect(window: tauri::Window, enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        const WDA_NONE: u32 = 0x0;
+        const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        let ok = unsafe {
+            SetWindowDisplayAffinity(hwnd.0 as isize, if enabled { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE })
+        };
+        if ok == 0 {
+            return Err("系统拒绝设置窗口截屏保护".into());
+        }
+        Ok(enabled)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, enabled);
+        Err("当前平台不支持防截屏".into())
+    }
+}
+
 // ── 单实例保护（零依赖：独占绑定本机回环端口）──────────
 // 两个进程同时编辑会各自缓存明文、后保存者静默覆盖前者 → 拒绝第二实例启动。
 // 用回环端口占用做互斥：进程退出（含崩溃）端口即释放，不会留下失效锁文件；
@@ -1000,6 +1023,7 @@ pub fn run() {
             restore_preimport_backup,
             change_master_password,
             finish_close,
+            set_capture_protect,
             clear_clipboard,
             check_local_update,
             share_status,

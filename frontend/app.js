@@ -1025,6 +1025,38 @@ $('btn-update-now').addEventListener('click', async () => {
 });
 
 
+
+// ── 截屏保护开关（调试可临时关闭，持久化，默认开）────────
+let captureOn = true;
+try { captureOn = localStorage.getItem('pwbook-capture') !== 'off'; } catch (e) {}
+
+function renderCaptureBtn() {
+  const el = $('btn-capture');
+  if (!el) return;
+  el.textContent = captureOn ? '截屏保护·开' : '截屏保护·关';
+  el.style.color = captureOn ? 'var(--fg-muted)' : 'var(--warn)';
+}
+
+async function applyCapture(on) {
+  try {
+    await invoke('set_capture_protect', { enabled: on });
+    captureOn = on;
+    try { localStorage.setItem('pwbook-capture', on ? 'on' : 'off'); } catch (e) {}
+    renderCaptureBtn();
+    toast(on ? '截屏保护已开启' : '截屏保护已关闭（窗口可被截图，调试完记得开回来）', on ? 'success' : 'warn', 2500);
+  } catch (e) {
+    toast('切换失败：' + (typeof e === 'string' ? e : e), 'danger');
+  }
+}
+
+$('btn-capture').addEventListener('click', () => applyCapture(!captureOn));
+// 启动时同步后端状态（若上次调试关了保护，本次继续关闭）
+if (!captureOn) {
+  // 等窗口就绪再调
+  setTimeout(() => invoke('set_capture_protect', { enabled: false }).catch(() => {}), 300);
+}
+renderCaptureBtn();
+
 // ── 安全分享 ──────────────────────────────────────────
 let shareState = { has_identity: false, pubkey: '', fingerprint: '', contacts: [] };
 let lastDecrypted = '';

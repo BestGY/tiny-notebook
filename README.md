@@ -2,6 +2,12 @@
 
 极简本地加密纯文本记事本，基于 Tauri 2 + Rust 构建。零联网、零遥测，所有数据仅保存在本机。
 
+## 下载
+
+直接下载 Windows 安装包（推荐）：前往 [Releases · v1.0.0](https://gitee.com/bestgy2022/tiny-notebook/releases) 页面下载 `TinyNotebook_1.0.0_x64-setup.exe`。
+
+也可以按下方说明从源码自行构建。
+
 ## 界面预览
 
 ![编辑器主界面](screenshots/editor.png)

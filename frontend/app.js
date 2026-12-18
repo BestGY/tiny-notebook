@@ -16,6 +16,7 @@ const state = {
   saveTimer: null,
   lockoutTimer: null,
   clipboardTimer: null,
+  updateTimer: null,
   searchMatches: [],
   searchIdx: -1,
   searchOpen: false,
@@ -136,6 +137,8 @@ async function init() {
       unlockPw.focus();
       // 检查是否处于锁定状态
       checkThrottle();
+      // 启动即检测更新（不必等解锁）
+      checkUpdate();
     } else {
       showScreen('setup');
       setupPw.focus();
@@ -207,6 +210,7 @@ async function doSetup() {
     toast('小小记录本创建成功', 'success');
     startAutoLock();
     startAutoSave();
+    startUpdateWatch();
     editorText.focus();
   } catch (e) {
     setMsg(setupMsg, typeof e === 'string' ? e : '创建失败: ' + e, 'error');
@@ -241,6 +245,7 @@ async function doUnlock() {
     toast('解锁成功', 'success');
     startAutoLock();
     startAutoSave();
+    startUpdateWatch();
     editorText.focus();
     // 检查是否有备份可恢复
     checkBackup();
@@ -364,6 +369,11 @@ async function doSave() {
   }
 }
 
+function startUpdateWatch() {
+  clearInterval(state.updateTimer);
+  state.updateTimer = setInterval(checkUpdate, 300000); // 每 5 分钟复检
+}
+
 function startAutoSave() {
   clearInterval(state.saveTimer);
   state.saveTimer = setInterval(() => {
@@ -441,6 +451,7 @@ async function doLock(auto = false) {
   state.dirty = false;
   clearInterval(state.autoLockTimer);
   clearInterval(state.saveTimer);
+  clearInterval(state.updateTimer);
   clearTimeout(state.clipboardTimer);
   closeSearch();
 
@@ -977,6 +988,17 @@ async function checkUpdate() {
     }
   } catch (e) { /* 无更新或检测失败：静默 */ }
 }
+
+$('btn-check-update').addEventListener('click', async () => {
+  try {
+    const info = await invoke('check_local_update');
+    if (!info) { toast('没有发现新版本安装包', 'info'); return; }
+    updatePkgPath = info.path;
+    $('update-version').textContent = 'v' + info.version;
+    setMsg($('update-msg'), '', '');
+    updateModal.style.display = 'flex';
+  } catch (e) { toast('检测失败', 'warn'); }
+});
 
 $('btn-update-later').addEventListener('click', () => {
   updateModal.style.display = 'none';

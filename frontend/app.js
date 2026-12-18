@@ -507,6 +507,10 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (state.screen === 'editor') { fontSize = FONT_DEF; applyFontSize(); toast('字号已重置', 'info', 1200); }
   }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'e') {
+    e.preventDefault();
+    if (state.screen === 'editor') openEncryptModal();
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault();
     if (state.screen === 'editor') {
@@ -523,6 +527,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (state.searchOpen) closeSearch();
     if (changepwModal.style.display === 'flex') hideChangePwModal();
+    if ($('share-modal').style.display === 'flex') $('share-modal').style.display = 'none';
+    if ($('enc-modal').style.display === 'flex') $('enc-modal').style.display = 'none';
+    if ($('dec-modal').style.display === 'flex') $('dec-modal').style.display = 'none';
     if (migrationModal.style.display === 'flex') hideMigrationModal();
   }
 });
@@ -993,6 +1000,249 @@ $('btn-update-now').addEventListener('click', async () => {
     btn.disabled = false;
     btn.textContent = '立即更新';
   }
+});
+
+
+// ── 安全分享 ──────────────────────────────────────────
+let shareState = { has_identity: false, pubkey: '', fingerprint: '', contacts: [] };
+let lastDecrypted = '';
+
+async function refreshShareState() {
+  try {
+    shareState = await invoke('share_status');
+  } catch (e) { /* ignore */ }
+}
+
+function renderShareModal() {
+  const idBox = $('share-identity-box');
+  if (!shareState.has_identity) {
+    idBox.innerHTML = `
+      <div style="border:1px dashed var(--border); border-radius:8px; padding:14px; text-align:center;">
+        <div style="font-size:12px; color:var(--fg-muted); margin-bottom:10px;">尚未创建分享身份。创建后你会获得一串公钥，发给朋友即可接收加密便签。</div>
+        <button class="btn btn-primary" id="btn-share-init" style="height:32px;">创建分享身份</button>
+      </div>`;
+    $('btn-share-init').addEventListener('click', async () => {
+      try {
+        await invoke('share_init');
+        await refreshShareState();
+        renderShareModal();
+        toast('分享身份已创建', 'success');
+      } catch (e) { setMsg($('share-modal-msg'), typeof e === 'string' ? e : '创建失败', 'error'); }
+    });
+  } else {
+    const short = shareState.pubkey.slice(0, 44) + '…' + shareState.pubkey.slice(-12);
+    idBox.innerHTML = `
+      <div style="border:1px solid var(--border); border-radius:8px; padding:12px;">
+        <div style="font-size:12px; color:var(--fg-dim); margin-bottom:6px;">我的公钥（指纹 <b style="color:var(--primary);font-family:var(--mono);">${shareState.fingerprint}</b>）</div>
+        <div style="font-size:10px; font-family:var(--mono); color:var(--fg-muted); word-break:break-all; margin-bottom:8px;">${short}</div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-ghost" id="btn-copy-pubkey" style="height:28px; font-size:12px; flex:1;">复制完整公钥</button>
+          <button class="btn btn-danger-ghost" id="btn-reset-identity" style="height:28px; font-size:12px;">重置身份</button>
+        </div>
+      </div>`;
+    $('btn-copy-pubkey').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(shareState.pubkey);
+        toast('公钥已复制', 'success');
+      } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = shareState.pubkey;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        toast('公钥已复制', 'success');
+      }
+    });
+    $('btn-reset-identity').addEventListener('click', async () => {
+      if (!confirm('重置将作废旧私钥——朋友之前收到的密文将无法再解密，且需重新互发公钥。确定？')) return;
+      try {
+        await invoke('share_reset');
+        await refreshShareState();
+        renderShareModal();
+        toast('分享身份已重置', 'success');
+      } catch (e) { setMsg($('share-modal-msg'), typeof e === 'string' ? e : '重置失败', 'error'); }
+    });
+  }
+
+  const cBox = $('share-contacts-box');
+  const list = shareState.contacts || [];
+  if (!list.length) {
+    cBox.innerHTML = '<div style="font-size:12px; color:var(--fg-muted);">联系人：暂无（在下方添加）</div>';
+    return;
+  }
+  cBox.innerHTML = '<div style="font-size:12px; color:var(--fg-dim); margin-bottom:6px;">联系人</div>' + list.map(c => `
+    <div style="display:flex; align-items:center; gap:8px; border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
+      <span style="font-size:13px; flex:1;">${c.name.replace(/</g,'&lt;')}</span>
+      <span style="font-size:10px; font-family:var(--mono); color:var(--fg-muted);">${c.fingerprint}</span>
+      <span style="font-size:10px; color:${c.verified ? 'var(--success)' : 'var(--warn)'};">${c.verified ? '已核对' : '未核对'}</span>
+      <span data-kid="${c.key_id}" class="del-contact" style="cursor:pointer; color:var(--fg-muted); padding:0 4px;">✕</span>
+    </div>`).join('');
+  cBox.querySelectorAll('.del-contact').forEach(el => el.addEventListener('click', async () => {
+    try {
+      await invoke('share_remove_contact', { keyId: el.dataset.kid });
+      await refreshShareState();
+      renderShareModal();
+    } catch (e) { toast('删除失败', 'danger'); }
+  }));
+}
+
+$('btn-share').addEventListener('click', async () => {
+  await refreshShareState();
+  renderShareModal();
+  setMsg($('share-modal-msg'), '', '');
+  $('share-modal').style.display = 'flex';
+});
+$('btn-share-close').addEventListener('click', () => { $('share-modal').style.display = 'none'; });
+$('share-modal').addEventListener('click', e => { if (e.target === $('share-modal')) $('share-modal').style.display = 'none'; });
+
+$('btn-share-add').addEventListener('click', async () => {
+  const name = $('share-c-name').value.trim();
+  const pk = $('share-c-pubkey').value.trim();
+  if (!name) { setMsg($('share-modal-msg'), '请填写联系人名字', 'error'); return; }
+  if (!pk.startsWith('TNPK1:')) { setMsg($('share-modal-msg'), '公钥应以 TNPK1: 开头（请复制完整）', 'error'); return; }
+  try {
+    const msg = await invoke('share_add_contact', { name, pubkey: pk, verified: $('share-c-verified').checked });
+    $('share-c-name').value = '';
+    $('share-c-pubkey').value = '';
+    $('share-c-verified').checked = false;
+    await refreshShareState();
+    renderShareModal();
+    setMsg($('share-modal-msg'), msg, 'success');
+  } catch (e) { setMsg($('share-modal-msg'), typeof e === 'string' ? e : '添加失败', 'error'); }
+});
+
+// 加密弹窗
+async function openEncryptModal() {
+  await refreshShareState();
+  if (!shareState.has_identity) {
+    toast('请先在分享设置中创建身份', 'warn');
+    $('btn-share').click();
+    return;
+  }
+  const contacts = shareState.contacts || [];
+  if (!contacts.length) {
+    toast('请先添加联系人公钥', 'warn');
+    $('btn-share').click();
+    return;
+  }
+  const sel = $('enc-contact');
+  sel.innerHTML = contacts.map(c => `<option value="${c.key_id}">${c.name.replace(/</g,'&lt;')}${c.verified ? '' : '（指纹未核对）'}</option>`).join('');
+  const selLen = editorText.selectionEnd - editorText.selectionStart;
+  $('enc-preview').textContent = selLen > 0
+    ? `将加密选中的 ${selLen} 个字符`
+    : '未选中内容——将加密整个正文（建议先选中要分享的行）';
+  $('enc-stage1').style.display = '';
+  $('enc-stage2').style.display = 'none';
+  setMsg($('enc-modal-msg'), '', '');
+  $('enc-modal').style.display = 'flex';
+}
+
+$('btn-enc-cancel').addEventListener('click', () => { $('enc-modal').style.display = 'none'; editorText.focus(); });
+$('btn-enc-done').addEventListener('click', () => { $('enc-modal').style.display = 'none'; editorText.focus(); });
+$('btn-enc-again').addEventListener('click', () => { $('enc-stage2').style.display = 'none'; $('enc-stage1').style.display = ''; });
+
+$('btn-enc-go').addEventListener('click', async () => {
+  const hasSel = editorText.selectionStart !== editorText.selectionEnd;
+  const text = hasSel
+    ? editorText.value.substring(editorText.selectionStart, editorText.selectionEnd)
+    : editorText.value;
+  const btn = $('btn-enc-go');
+  btn.disabled = true;
+  btn.textContent = '加密中...';
+  try {
+    const env = await invoke('share_encrypt', {
+      recipientKeyId: $('enc-contact').value,
+      text,
+      note: $('enc-note').value.trim(),
+      hybrid: $('enc-hybrid').checked,
+    });
+    $('enc-result').value = env;
+    $('enc-stage1').style.display = 'none';
+    $('enc-stage2').style.display = '';
+    try {
+      await navigator.clipboard.writeText(env);
+    } catch (e) {
+      $('enc-result').select();
+      document.execCommand('copy');
+    }
+    toast('密文已复制，可直接粘贴发送', 'success');
+  } catch (e) {
+    setMsg($('enc-modal-msg'), typeof e === 'string' ? e : '加密失败', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '生成密文';
+  }
+});
+
+// 解密弹窗
+$('btn-unshare').addEventListener('click', async () => {
+  await refreshShareState();
+  if (!shareState.has_identity) {
+    toast('请先在分享设置中创建身份', 'warn');
+    $('btn-share').click();
+    return;
+  }
+  const sel = editorText.selectionStart !== editorText.selectionEnd
+    ? editorText.value.substring(editorText.selectionStart, editorText.selectionEnd)
+    : '';
+  $('dec-input').value = sel.startsWith('TNS') ? sel : '';
+  $('dec-stage1').style.display = '';
+  $('dec-stage2').style.display = 'none';
+  setMsg($('dec-modal-msg'), '', '');
+  $('dec-modal').style.display = 'flex';
+  setTimeout(() => $('dec-input').focus(), 50);
+});
+
+$('btn-dec-cancel').addEventListener('click', () => { $('dec-modal').style.display = 'none'; });
+$('btn-dec-close').addEventListener('click', () => { $('dec-modal').style.display = 'none'; lastDecrypted = ''; editorText.focus(); });
+
+$('btn-dec-go').addEventListener('click', async () => {
+  const env = $('dec-input').value.trim();
+  if (!env) { setMsg($('dec-modal-msg'), '请粘贴密文', 'error'); return; }
+  const btn = $('btn-dec-go');
+  btn.disabled = true;
+  btn.textContent = '解密中...';
+  try {
+    const r = await invoke('share_decrypt', { envelope: env });
+    lastDecrypted = r.text;
+    $('dec-meta').innerHTML = `备注：<b>${(r.note || '无').replace(/</g, '&lt;')}</b>　模式：${r.mode}　${new Date().toLocaleString()}`;
+    $('dec-result').value = r.text;
+    $('dec-stage1').style.display = 'none';
+    $('dec-stage2').style.display = '';
+  } catch (e) {
+    setMsg($('dec-modal-msg'), typeof e === 'string' ? e : '解密失败', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '解密';
+  }
+});
+
+$('btn-dec-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(lastDecrypted);
+    toast('明文已复制，30 秒后自动清除剪贴板', 'info');
+    scheduleClipboardClear();
+  } catch (e) {
+    toast('复制失败', 'warn');
+  }
+});
+
+$('btn-dec-append').addEventListener('click', () => {
+  if (!lastDecrypted) return;
+  const d = new Date().toISOString().slice(0, 10);
+  const block = `--- ${d} 收到密文解密\n${lastDecrypted}\n`;
+  editorText.value = editorText.value + (editorText.value && !editorText.value.endsWith('\n') ? '\n' : '') + block;
+  state.text = editorText.value;
+  state.dirty = true;
+  charCount.textContent = `字符数：${editorText.value.length}`;
+  saveStatus.className = 'unsaved';
+  saveStatus.innerHTML = '<span>●</span> 未保存';
+  doSave();
+  $('dec-modal').style.display = 'none';
+  lastDecrypted = '';
+  toast('已保存到正文', 'success');
+  editorText.focus();
 });
 
 // ── 启动 ──────────────────────────────────────────────

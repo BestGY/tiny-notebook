@@ -3,6 +3,7 @@
 mod auth;
 mod crypto;
 mod secure_mem;
+mod share;
 
 use auth::AuthManager;
 use std::path::PathBuf;
@@ -20,6 +21,12 @@ struct AppState {
     preimport_path: PathBuf,
     /// 节流文件路径（%LOCALAPPDATA%\PasswordNote\，防止通过删文件绕过锁定）
     throttle_path: PathBuf,
+    /// 分享身份文件（主密码加密，与 vault 同目录）
+    share_path: PathBuf,
+    /// 联系人公钥列表（明文 JSON，无敏感数据）
+    contacts_path: PathBuf,
+    /// 解锁后加载的分享身份（锁定即清除）
+    identity: Option<share::ShareIdentity>,
     /// 解锁后暂存主密码（用于自动保存），锁定/退出时 zeroize
     master_password: Option<String>,
     /// 当前解密后的明文内容
@@ -66,17 +73,23 @@ impl AppState {
             None => in_data.clone(),
         };
 
+        let share_path = vault_path.with_file_name("share.key");
+        let contacts_path = vault_path.with_file_name("contacts.json");
         Self {
             vault_path,
             backup_path: data_dir.join("vault.pwbook.bak"),
             preimport_path: data_dir.join("vault.preimport.bak"),
             throttle_path: data_dir.join("throttle.json"),
+            share_path,
+            contacts_path,
+            identity: None,
             master_password: None,
             content: None,
         }
     }
 
     fn lock(&mut self) {
+        self.identity = None;
         if let Some(ref mut pw) = self.master_password {
             pw.zeroize();
         }
@@ -160,6 +173,9 @@ fn unlock(
 
             s.master_password = Some(password.clone());
             s.content = Some(plaintext.clone());
+            // 加载分享身份（文件缺失=未初始化，损坏=警告不阻断）
+            s.identity = share::load_identity(&s.share_path, &password)
+                .unwrap_or_else(|_| None);
             Ok(plaintext)
         }
         Err(e) => {
@@ -292,7 +308,7 @@ fn restore_backup(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
 // ── 迁移包 ────────────────────────────────────────────
 
 /// 简易 base64 编码
-fn b64_encode(data: &[u8]) -> String {
+pub(crate) fn b64_encode(data: &[u8]) -> String {
     use std::fmt::Write;
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
@@ -318,7 +334,7 @@ fn b64_encode(data: &[u8]) -> String {
 }
 
 /// 简易 base64 解码
-fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     fn val(c: u8) -> Result<u32, String> {
         match c {
             b'A'..=b'Z' => Ok((c - b'A') as u32),
@@ -367,14 +383,20 @@ fn export_migration_package(
         None
     };
 
+    // 分享身份与联系人（存在则一并打包，换电脑后旧密文仍可解）
+    let share_b64 = std::fs::read(&s.share_path).ok().map(|b| b64_encode(&b));
+    let contacts_b64 = std::fs::read(&s.contacts_path).ok().map(|b| b64_encode(&b));
+
     // 构建 payload
     let payload = serde_json::json!({
         "app": "小小记录本",
-        "version": "1.0.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "exported_at": chrono_now(),
         "files": {
             "vault.pwbook": b64_encode(&vault_bytes),
             "throttle.json": throttle_b64,
+            "share.key": share_b64,
+            "contacts.json": contacts_b64,
         }
     });
 
@@ -432,6 +454,18 @@ fn import_migration_package(
     }
     std::fs::write(&s.vault_path, &vault_bytes)
         .map_err(|e| format!("写入密码库失败: {e}"))?;
+
+    // 写回分享身份与联系人（如果有）
+    if let Some(share_b64) = payload["files"]["share.key"].as_str() {
+        if let Ok(bytes) = b64_decode(share_b64) {
+            let _ = std::fs::write(&s.share_path, &bytes);
+        }
+    }
+    if let Some(contacts_b64) = payload["files"]["contacts.json"].as_str() {
+        if let Ok(bytes) = b64_decode(contacts_b64) {
+            let _ = std::fs::write(&s.contacts_path, &bytes);
+        }
+    }
 
     // 写入 throttle（如果有）
     if let Some(throttle_b64) = payload["files"]["throttle.json"].as_str() {
@@ -501,6 +535,12 @@ fn change_master_password(
     // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
 
+    // 分享身份文件用旧密码加密过：用新密码重写（若存在）
+    if s.identity.is_some() {
+        let id = s.identity.as_ref().unwrap();
+        share::save_identity(&s.share_path, &new_password, id)?;
+    }
+
     // 内存中的密码槽替换为新密码（先清零旧值，避免明文驻留两份）
     if let Some(ref mut cur) = s.master_password {
         cur.zeroize();
@@ -510,7 +550,7 @@ fn change_master_password(
 }
 
 /// 简单时间戳（无需额外依赖）
-fn chrono_now() -> String {
+pub(crate) fn chrono_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -518,6 +558,164 @@ fn chrono_now() -> String {
         .as_secs();
     // 简单格式化为 Unix 时间戳字符串，前端可解析
     format!("{}", secs)
+}
+
+// ── 安全分享 IPC ──────────────────────────────────────
+#[derive(serde::Serialize)]
+struct ShareStatus {
+    has_identity: bool,
+    pubkey: String,
+    fingerprint: String,
+    contacts: serde_json::Value,
+}
+
+fn load_contacts(path: &PathBuf) -> serde_json::Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!([]))
+}
+
+fn save_contacts(path: &PathBuf, contacts: &serde_json::Value) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(contacts).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| format!("保存联系人失败: {e}"))
+}
+
+/// 分享状态：身份公钥/指纹 + 联系人列表
+#[tauri::command]
+fn share_status(state: State<'_, Mutex<AppState>>) -> Result<ShareStatus, String> {
+    let s = state.lock().unwrap();
+    match &s.identity {
+        Some(id) => Ok(ShareStatus {
+            has_identity: true,
+            pubkey: id.pubkey_b64.clone(),
+            fingerprint: id.fingerprint.clone(),
+            contacts: load_contacts(&s.contacts_path),
+        }),
+        None => Ok(ShareStatus {
+            has_identity: false,
+            pubkey: String::new(),
+            fingerprint: String::new(),
+            contacts: load_contacts(&s.contacts_path),
+        }),
+    }
+}
+
+/// 初始化分享身份（首次使用）
+#[tauri::command]
+fn share_init(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let mut s = state.lock().unwrap();
+    if s.identity.is_some() {
+        return Err("分享身份已存在".into());
+    }
+    let pw = s.master_password.clone().ok_or("未解锁，无法初始化")?;
+    let id = share::ShareIdentity::generate();
+    share::save_identity(&s.share_path, &pw, &id)?;
+    let pk = id.pubkey_b64.clone();
+    s.identity = Some(id);
+    Ok(pk)
+}
+
+/// 添加联系人（同 key_id 覆盖 = 对方更新公钥）
+#[tauri::command]
+fn share_add_contact(
+    name: String,
+    pubkey: String,
+    verified: bool,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<String, String> {
+    // 先本地校验公钥格式并取指纹
+    let probe = pubkey.trim().to_string();
+    let (fp, key_id_b64) = {
+        let b64 = probe.strip_prefix("TNPK1:").ok_or("公钥应以 TNPK1: 开头")?;
+        let raw = b64_decode(b64)?;
+        if raw.len() != 832 {
+            return Err(format!("公钥长度应为 832 字节，实际 {}", raw.len()));
+        }
+        let h = {
+            use sha2::Digest;
+            sha2::Sha256::digest(&raw)
+        };
+        let hex: String = h[..5].iter().map(|b| format!("{:02x}", b)).collect();
+        (format!("{}-{}", &hex[..5], &hex[5..]), b64_encode(&h[..8]))
+    };
+    let name = name.trim().chars().take(40).collect::<String>();
+    if name.is_empty() {
+        return Err("联系人名称不能为空".into());
+    }
+
+    let s = state.lock().unwrap();
+    let mut contacts = load_contacts(&s.contacts_path);
+    let list = contacts.as_array_mut().ok_or("联系人文件损坏")?;
+    list.retain(|c| c["key_id"] != serde_json::json!(key_id_b64));
+    list.push(serde_json::json!({
+        "name": name,
+        "pubkey": probe,
+        "fingerprint": fp,
+        "key_id": key_id_b64,
+        "verified": verified,
+        "added": chrono_now(),
+    }));
+    save_contacts(&s.contacts_path, &contacts)?;
+    Ok(format!("已添加联系人 {}（指纹 {}）", name, fp))
+}
+
+/// 删除联系人
+#[tauri::command]
+fn share_remove_contact(key_id: String, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let s = state.lock().unwrap();
+    let mut contacts = load_contacts(&s.contacts_path);
+    let list = contacts.as_array_mut().ok_or("联系人文件损坏")?;
+    list.retain(|c| c["key_id"] != serde_json::json!(key_id));
+    save_contacts(&s.contacts_path, &contacts)
+}
+
+/// 加密选中文本 → 信封密文（收件人=联系人公钥）
+#[tauri::command]
+fn share_encrypt(
+    recipient_key_id: String,
+    text: String,
+    note: String,
+    hybrid: bool,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("没有可加密的内容".into());
+    }
+    if text.len() > 100_000 {
+        return Err("内容过长（>100KB），请分段分享".into());
+    }
+    let s = state.lock().unwrap();
+    let contacts = load_contacts(&s.contacts_path);
+    let c = contacts
+        .as_array()
+        .and_then(|l| l.iter().find(|c| c["key_id"] == serde_json::json!(recipient_key_id)))
+        .ok_or("联系人不存在，请重新添加")?;
+    let pubkey = c["pubkey"].as_str().ok_or("联系人数据损坏")?;
+    share::encrypt(pubkey, &text, &note, hybrid)
+}
+
+/// 解密信封（用本地身份）
+#[tauri::command]
+fn share_decrypt(
+    envelope: String,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<share::DecryptResult, String> {
+    let s = state.lock().unwrap();
+    let id = s.identity.as_ref().ok_or("尚未初始化分享身份，请先在设置中创建")?;
+    share::decrypt(id, &envelope)
+}
+
+/// 重置分享身份（作废旧私钥，旧密文将无法解密）
+#[tauri::command]
+fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let mut s = state.lock().unwrap();
+    let pw = s.master_password.clone().ok_or("未解锁，无法重置")?;
+    let id = share::ShareIdentity::generate();
+    share::save_identity(&s.share_path, &pw, &id)?;
+    let pk = id.pubkey_b64.clone();
+    s.identity = Some(id);
+    Ok(pk)
 }
 
 // ── 防截屏 FFI ────────────────────────────────────────
@@ -804,6 +1002,13 @@ pub fn run() {
             finish_close,
             clear_clipboard,
             check_local_update,
+            share_status,
+            share_init,
+            share_add_contact,
+            share_remove_contact,
+            share_encrypt,
+            share_decrypt,
+            share_reset,
             install_update,
         ])
         .run(tauri::generate_context!())

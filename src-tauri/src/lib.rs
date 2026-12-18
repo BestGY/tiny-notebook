@@ -926,11 +926,29 @@ fn install_update(app: tauri::AppHandle, package_path: String) -> Result<String,
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let script = format!(r#"ping -n 3 127.0.0.1 >nul & start "" "{}" /S"#, package_path);
+        if package_path.contains('"') {
+            return Err("安装包路径包含非法字符".into());
+        }
+        // 静默安装到当前程序所在目录（NSIS /D 必须放最后），避免装到别处
+        // 导致新旧两份程序、vault 找不到。
+        let dir = pkg.parent()
+            .and_then(|p| std::env::current_exe().ok())
+            .and_then(|e| e.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir_str = dir.display().to_string();
+        if dir_str.contains('"') {
+            return Err("安装目录路径包含非法字符".into());
+        }
+        // raw_arg：整条命令行原样交给 cmd（Command::args 会把 " 转成 \"，
+        // cmd 不认这种转义，会报"找不到 '\' "）
+        let cmdline = format!(
+            r#"/C ping -n 3 127.0.0.1 >nul & start "" "{}" /S /D="{}""#,
+            package_path, dir_str
+        );
         std::process::Command::new("cmd")
-            .args(["/C", &script])
-            // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：安装器与本进程解绑
-            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .raw_arg(cmdline)
+            // DETACHED_PROCESS：无控制台窗口，且与本进程解绑
+            .creation_flags(0x0000_0008)
             .spawn()
             .map_err(|e| format!("无法启动安装程序: {e}"))?;
     }

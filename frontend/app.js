@@ -73,6 +73,31 @@ function cycleTheme() {
 
 $('btn-theme').addEventListener('click', cycleTheme);
 
+// ── 字号调节（Ctrl+= / Ctrl+- / Ctrl+0，持久化）─────────
+const FONT_MIN = 12, FONT_MAX = 26, FONT_DEF = 14;
+let fontSize = FONT_DEF;
+try {
+  const saved = parseInt(localStorage.getItem('pwbook-font'), 10);
+  if (saved >= FONT_MIN && saved <= FONT_MAX) fontSize = saved;
+} catch (e) {}
+
+function applyFontSize() {
+  editorText.style.fontSize = fontSize + 'px';
+  editorText.style.lineHeight = '1.75';
+  try { localStorage.setItem('pwbook-font', String(fontSize)); } catch (e) {}
+}
+function changeFont(delta) {
+  const next = Math.min(FONT_MAX, Math.max(FONT_MIN, fontSize + delta));
+  if (next === fontSize) { toast(delta > 0 ? '已最大字号' : '已最小字号', 'info', 1200); return; }
+  fontSize = next;
+  applyFontSize();
+  toast(`字号：${fontSize}px`, 'info', 1200);
+}
+// 启动即应用
+applyFontSize();
+$('btn-font-up').addEventListener('click', () => changeFont(2));
+$('btn-font-down').addEventListener('click', () => changeFont(-2));
+
 // ── 失焦模糊（隐私保护）────────────────────────────────
 const privacyOverlay = $('privacy-overlay');
 
@@ -343,13 +368,27 @@ function startAutoSave() {
 // 失焦保存
 editorText.addEventListener('blur', () => { if (state.dirty) doSave(); });
 
-// 窗口关闭前保存
+// 关窗前兜底保存（Rust 侧 Destroyed 事件还有最后一道 flush）
 window.addEventListener('beforeunload', () => {
   if (state.dirty) {
-    // 同步调用不可用，但 Tauri 会在 drop 时处理
     invoke('save_content', { content: editorText.value }).catch(() => {});
   }
 });
+
+// 优雅关闭：后端拦截 CloseRequested → 通知前端 flush → 前端 destroy
+(function registerGracefulClose() {
+  try {
+    const evt = window.__TAURI__ && window.__TAURI__.event;
+    if (!evt) return;
+    evt.listen('close-flush', async () => {
+      try {
+        if (state.dirty) await doSave();
+      } catch (e) { /* 落盘失败交给 Rust 兜底 */ }
+      // 窗口销毁统一由 Rust 侧 finish_close 执行
+      try { await invoke('finish_close'); } catch (e) {}
+    });
+  } catch (e) { /* 非 Tauri 环境忽略 */ }
+})();
 
 function updateModifiedTime() {
   editorModified.textContent = `最后修改：${fmtTime(state.lastModified)}`;
@@ -445,6 +484,23 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (state.screen === 'editor') toggleSearch();
   }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'h') {
+    e.preventDefault();
+    if (state.screen === 'editor' && !state.searchOpen) toggleSearch();
+    if (state.searchOpen) $('replace-input').focus();
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+    e.preventDefault();
+    if (state.screen === 'editor') changeFont(2);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+    e.preventDefault();
+    if (state.screen === 'editor') changeFont(-2);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+    e.preventDefault();
+    if (state.screen === 'editor') { fontSize = FONT_DEF; applyFontSize(); toast('字号已重置', 'info', 1200); }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault();
     if (state.screen === 'editor') {
@@ -458,7 +514,11 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (state.screen === 'editor') doLock(false);
   }
-  if (e.key === 'Escape' && state.searchOpen) closeSearch();
+  if (e.key === 'Escape') {
+    if (state.searchOpen) closeSearch();
+    if (changepwModal.style.display === 'flex') hideChangePwModal();
+    if (migrationModal.style.display === 'flex') hideMigrationModal();
+  }
 });
 
 function toggleSearch() {
@@ -469,6 +529,12 @@ function toggleSearch() {
     state.searchOpen = true;
     editorText.readOnly = true; // 搜索时锁定编辑器
     $('search-input').focus();
+    // 如果编辑器里有选中内容，带入搜索框并直接定位
+    const sel = editorText.value.substring(editorText.selectionStart, editorText.selectionEnd);
+    if (sel && sel.length <= 80 && !sel.includes('\n')) {
+      $('search-input').value = sel;
+      runSearch();
+    }
   }
 }
 
@@ -479,9 +545,65 @@ function closeSearch() {
   state.searchIdx = -1;
   $('search-count').textContent = '';
   $('search-input').value = '';
+  $('replace-input').value = '';
   editorText.readOnly = false; // 恢复编辑
   editorText.focus();
 }
+
+// ── 替换 ──────────────────────────────────────────────
+function markDirtyAndSave() {
+  const v = editorText.value;
+  state.text = v;
+  state.dirty = v !== state.savedText;
+  charCount.textContent = `字符数：${v.length}`;
+  if (state.dirty) {
+    saveStatus.className = 'unsaved';
+    saveStatus.innerHTML = '<span>●</span> 未保存';
+    doSave(); // 替换属于明确操作，立即落盘
+  }
+}
+
+function replaceOne() {
+  if (!state.searchMatches.length) { runSearch(); if (!state.searchMatches.length) return; }
+  const match = state.searchMatches[state.searchIdx];
+  const repl = $('replace-input').value;
+  const v = editorText.value;
+  editorText.value = v.slice(0, match.start) + repl + v.slice(match.end);
+  toast('已替换 1 处', 'success', 1500);
+  markDirtyAndSave();
+  runSearch(); // 重建匹配列表，自动跳到下一个
+}
+
+function replaceAll() {
+  if (!state.searchMatches.length) { runSearch(); if (!state.searchMatches.length) return; }
+  const count = state.searchMatches.length;
+  if (!confirm(`确定替换全部 ${count} 处匹配吗？`)) return;
+  const query = $('search-input').value;
+  const repl = $('replace-input').value;
+  const caseSensitive = $('search-case').checked;
+  const v = editorText.value;
+
+  // 用已定位的 matches 从后往前替换，避免逐次 indexOf 的偏移问题
+  let out = v;
+  const sorted = state.searchMatches.slice().sort((a, b) => b.start - a.start);
+  for (const m of sorted) {
+    out = out.slice(0, m.start) + repl + out.slice(m.end);
+  }
+  editorText.value = out;
+  toast(`已替换 ${count} 处`, 'success', 2000);
+  markDirtyAndSave();
+  runSearch();
+}
+
+$('btn-replace-one').addEventListener('click', replaceOne);
+$('btn-replace-all').addEventListener('click', replaceAll);
+$('replace-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.ctrlKey ? replaceAll() : replaceOne();
+  }
+  if (e.key === 'Escape') closeSearch();
+});
 
 function runSearch() {
   const query = $('search-input').value;
@@ -589,6 +711,7 @@ async function checkBackup() {
     const exists = await invoke('has_backup');
     $('btn-restore').style.display = exists ? '' : 'none';
   } catch (e) { /* ignore */ }
+  checkPreimport();
 }
 
 $('btn-restore').addEventListener('click', async () => {
@@ -738,6 +861,89 @@ $('btn-migration-confirm').addEventListener('click', async () => {
       $('btn-migration-confirm').disabled = false;
       $('btn-migration-confirm').textContent = '导入';
     }
+  }
+});
+
+// ── 修改主密码 ────────────────────────────────────────
+const changepwModal = $('changepw-modal');
+const changepwOld = $('changepw-old');
+const changepwNew = $('changepw-new');
+const changepwConfirm = $('changepw-confirm');
+const changepwMsg = $('changepw-msg');
+
+function showChangePwModal() {
+  changepwOld.value = '';
+  changepwNew.value = '';
+  changepwConfirm.value = '';
+  setMsg(changepwMsg, '', '');
+  changepwModal.style.display = 'flex';
+  setTimeout(() => changepwOld.focus(), 50);
+}
+function hideChangePwModal() {
+  changepwModal.style.display = 'none';
+}
+
+$('btn-changepw').addEventListener('click', showChangePwModal);
+$('btn-changepw-cancel').addEventListener('click', hideChangePwModal);
+changepwModal.addEventListener('click', e => {
+  if (e.target === changepwModal) hideChangePwModal();
+});
+changepwConfirm.addEventListener('keydown', e => {
+  if (e.key === 'Enter') $('btn-changepw-confirm').click();
+});
+
+$('btn-changepw-confirm').addEventListener('click', async () => {
+  const oldPw = changepwOld.value, newPw = changepwNew.value, cfm = changepwConfirm.value;
+  if (!oldPw) { setMsg(changepwMsg, '请输入当前主密码', 'error'); return; }
+  if (newPw.length < 8) { setMsg(changepwMsg, `新密码至少 8 位（当前 ${newPw.length} 位）`, 'error'); return; }
+  if (newPw !== cfm) { setMsg(changepwMsg, '两次输入的新密码不一致', 'error'); return; }
+  if (newPw === oldPw) { setMsg(changepwMsg, '新密码与当前密码相同', 'error'); return; }
+
+  const btn = $('btn-changepw-confirm');
+  btn.disabled = true;
+  btn.textContent = '重新加密中...';
+  setMsg(changepwMsg, '正在用新密码重新加密（Argon2id 派生中）...', 'success');
+
+  try {
+    // 先把编辑器最新内容同步到后端，再改密（改密基于后端 content 重加密）
+    if (state.dirty) await doSave();
+    await invoke('change_master_password', { oldPassword: oldPw, newPassword: newPw });
+    changepwOld.value = ''; changepwNew.value = ''; changepwConfirm.value = '';
+    hideChangePwModal();
+    toast('主密码已修改', 'success');
+  } catch (e) {
+    setMsg(changepwMsg, typeof e === 'string' ? e : '修改失败', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '确认修改';
+  }
+});
+
+// ── 回退导入（仅存在导入前备份时显示）────────────────────
+async function checkPreimport() {
+  try {
+    const exists = await invoke('has_preimport_backup');
+    $('btn-preimport').style.display = exists ? '' : 'none';
+  } catch (e) { /* ignore */ }
+}
+
+$('btn-preimport').addEventListener('click', async () => {
+  if (!confirm('确定回退到上次导入迁移包之前的密码库吗？\n当前库将被替换，回退后需重新解锁。')) return;
+  try {
+    const msg = await invoke('restore_preimport_backup');
+    // 后端已锁定 → 切回解锁页
+    state.text = '';
+    state.savedText = '';
+    state.dirty = false;
+    clearInterval(state.autoLockTimer);
+    clearInterval(state.saveTimer);
+    showScreen('unlock');
+    unlockPw.value = '';
+    unlockPw.focus();
+    setMsg(unlockMsg, msg, 'success');
+    checkPreimport();
+  } catch (e) {
+    toast(typeof e === 'string' ? e : '回退失败', 'danger');
   }
 });
 

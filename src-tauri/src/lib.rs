@@ -7,7 +7,7 @@ mod secure_mem;
 use auth::AuthManager;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 use zeroize::Zeroize;
 
 // ── 应用状态 ──────────────────────────────────────────
@@ -16,6 +16,8 @@ struct AppState {
     vault_path: PathBuf,
     /// 备份路径（%LOCALAPPDATA%\PasswordNote\）
     backup_path: PathBuf,
+    /// 导入迁移包前的现场备份（覆盖式，仅一份）
+    preimport_path: PathBuf,
     /// 节流文件路径（%LOCALAPPDATA%\PasswordNote\，防止通过删文件绕过锁定）
     throttle_path: PathBuf,
     /// 解锁后暂存主密码（用于自动保存），锁定/退出时 zeroize
@@ -32,29 +34,42 @@ impl AppState {
             .join("PasswordNote");
         let _ = std::fs::create_dir_all(&data_dir);
 
-        // 主密码库：优先放 EXE 同目录
-        let vault_path = if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                let candidate = exe_dir.join("vault.pwbook");
-                // 检查 EXE 目录是否可写
-                let test_file = exe_dir.join(".pwbook_write_test");
-                if std::fs::write(&test_file, b"").is_ok() {
-                    let _ = std::fs::remove_file(&test_file);
+        let in_data = data_dir.join("vault.pwbook");
+
+        // EXE 同目录（便携模式候选）
+        let exe_dir: Option<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_path_buf()));
+
+        // 解析主密码库位置。关键：先「探测已存在的库」再决定路径，
+        // 否则升级/换安装目录后会出现「数据看起来消失了」（实际仍在旧目录）。
+        let vault_path = match exe_dir.as_ref() {
+            Some(dir) => {
+                let candidate = dir.join("vault.pwbook");
+                if candidate.exists() {
+                    // 旧版就是便携模式装在这里 → 沿用，升级无感
                     candidate
+                } else if in_data.exists() {
+                    // 旧版落在 AppData → 沿用 AppData，不要新开空库
+                    in_data.clone()
                 } else {
-                    // EXE 目录不可写（如 Program Files），回退到 AppData
-                    data_dir.join("vault.pwbook")
+                    // 全新安装：EXE 目录可写则用便携模式，否则退回 AppData
+                    let test_file = dir.join(".pwbook_write_test");
+                    if std::fs::write(&test_file, b"").is_ok() {
+                        let _ = std::fs::remove_file(&test_file);
+                        candidate
+                    } else {
+                        in_data.clone()
+                    }
                 }
-            } else {
-                data_dir.join("vault.pwbook")
             }
-        } else {
-            data_dir.join("vault.pwbook")
+            None => in_data.clone(),
         };
 
         Self {
             vault_path,
             backup_path: data_dir.join("vault.pwbook.bak"),
+            preimport_path: data_dir.join("vault.preimport.bak"),
             throttle_path: data_dir.join("throttle.json"),
             master_password: None,
             content: None,
@@ -395,7 +410,21 @@ fn import_migration_package(
         .ok_or("迁移包中缺少密码库数据")?;
     let vault_bytes = b64_decode(vault_b64)?;
 
-    let s = state.lock().unwrap();
+    // 基本格式校验（MAGIC + 版本号），避免把明显无效的包写进 vault
+    if vault_bytes.len() < 8
+        || (&vault_bytes[0..6] != &[0xA7, 0x3C, 0x91, 0xE4, 0x5B, 0x02]
+            && &vault_bytes[0..6] != b"PWBOOK")
+    {
+        return Err("迁移包内的密码库数据格式无效，已取消导入".into());
+    }
+
+    let mut s = state.lock().unwrap();
+
+    // 覆盖前先把当前 vault 备份一份（现场保护：导错包可回退）
+    if s.vault_path.exists() {
+        std::fs::copy(&s.vault_path, &s.preimport_path)
+            .map_err(|e| format!("备份当前密码库失败，已取消导入: {e}"))?;
+    }
 
     // 写入 vault
     if let Some(parent) = s.vault_path.parent() {
@@ -411,8 +440,73 @@ fn import_migration_package(
         }
     }
 
+    // 导入的新库与内存中旧密码无关：锁定，避免继续用旧密码保存覆盖新库
+    s.lock();
+
     let exported_at = payload["exported_at"].as_str().unwrap_or("未知");
-    Ok(format!("迁移成功（导出时间: {}），请用原主密码解锁", exported_at))
+    Ok(format!(
+        "迁移成功（导出时间: {}），请用原主密码解锁。如需回退，旧库备份在: {}",
+        exported_at,
+        s.preimport_path.display()
+    ))
+}
+
+/// 是否存在导入前备份
+#[tauri::command]
+fn has_preimport_backup(state: State<'_, Mutex<AppState>>) -> bool {
+    let s = state.lock().unwrap();
+    s.preimport_path.exists()
+}
+
+/// 回退到导入迁移包之前的密码库
+#[tauri::command]
+fn restore_preimport_backup(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let mut s = state.lock().unwrap();
+    if !s.preimport_path.exists() {
+        return Err("没有导入前备份".into());
+    }
+    std::fs::copy(&s.preimport_path, &s.vault_path)
+        .map_err(|e| format!("回退失败: {e}"))?;
+    let _ = std::fs::remove_file(&s.preimport_path);
+    s.lock();
+    Ok("已回退到导入前的密码库，请重新解锁".into())
+}
+
+/// 修改主密码（需已解锁并校验原密码）
+#[tauri::command]
+fn change_master_password(
+    old_password: String,
+    new_password: String,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<String, String> {
+    auth::AuthManager::check_strength(&new_password)?;
+
+    let mut s = state.lock().unwrap();
+    let same = s
+        .master_password
+        .as_ref()
+        .map(|cur| cur == &old_password)
+        .unwrap_or(false);
+    if !s.master_password.is_some() {
+        return Err("未解锁，无法修改密码".into());
+    }
+    if !same {
+        return Err("原密码不正确".into());
+    }
+
+    // 用新密码重新加密当前内容（新 salt + 新 nonce 在 encrypt_and_save 内生成）
+    let content = s.content.clone().ok_or("未解锁，无法修改密码")?;
+    crypto::encrypt_and_save(&s.vault_path, &new_password, &content)?;
+
+    // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
+    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
+
+    // 内存中的密码槽替换为新密码（先清零旧值，避免明文驻留两份）
+    if let Some(ref mut cur) = s.master_password {
+        cur.zeroize();
+    }
+    s.master_password = Some(new_password);
+    Ok("主密码已修改".into())
 }
 
 /// 简单时间戳（无需额外依赖）
@@ -434,9 +528,60 @@ extern "system" {
 #[cfg(target_os = "windows")]
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x00000011;
 
+// ── 单实例保护（零依赖：独占绑定本机回环端口）──────────
+// 两个进程同时编辑会各自缓存明文、后保存者静默覆盖前者 → 拒绝第二实例启动。
+// 用回环端口占用做互斥：进程退出（含崩溃）端口即释放，不会留下失效锁文件；
+// 也避免了 GNU 工具链下手工 FFI 导入 kernel32 的入口点兼容问题。
+const SINGLE_INSTANCE_PORT: u16 = 57123;
+
+fn enforce_single_instance() {
+    match std::net::TcpListener::bind(("127.0.0.1", SINGLE_INSTANCE_PORT)) {
+        Ok(listener) => {
+            // 进程生命周期内持有句柄（故意泄漏到退出）
+            std::mem::forget(listener);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // 已有实例在运行：静默退出
+            std::process::exit(0);
+        }
+        Err(_) => {
+            // 端口绑定不了（极端环境）时不阻塞启动，宁可放弃保护
+        }
+    }
+}
+
+/// 关窗兜底：把后端已知的最新内容同步落盘（正常路径由前端 onCloseRequested 先 flush）
+fn flush_on_exit(state: &Mutex<AppState>) {
+    let s = match state.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    let (Some(pw), Some(content)) = (s.master_password.clone(), s.content.clone()) else {
+        return;
+    };
+    // 直接重写 vault（内容可能比磁盘新）
+    let _ = crypto::encrypt_and_save(&s.vault_path, &pw, &content);
+    let mut pw = pw;
+    pw.zeroize();
+}
+
+/// 前端 flush 完成后由后端正式关窗（窗口生命周期由 Rust 侧统一拥有）
+#[tauri::command]
+fn finish_close(app: tauri::AppHandle) -> Result<String, String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let state = w.state::<Mutex<AppState>>();
+        flush_on_exit(&state);
+        let _ = w.destroy();
+    }
+    Ok("closed".into())
+}
+
 // ── 应用入口 ──────────────────────────────────────────
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    enforce_single_instance();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -455,6 +600,32 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // 关窗时先让前端把编辑框最新内容 flush 到后端，再真正销毁
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.try_state::<Mutex<AppState>>().is_none() {
+                    return; // 状态尚未挂载，直接关
+                }
+                api.prevent_close();
+                let _ = window.emit("close-flush", ());
+                // 兜底：前端 1.5s 内没有调用 finish_close（如 webview 卡死），由这里强关
+                let w = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if w.is_visible().unwrap_or(false) {
+                        let state = w.state::<Mutex<AppState>>();
+                        flush_on_exit(&state);
+                        let _ = w.destroy();
+                    }
+                });
+                return;
+            }
+            // 窗口销毁前兜底落盘（若前端正常 flush 过，这里写的是同一份内容，无副作用）
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<Mutex<AppState>>();
+                flush_on_exit(&state);
+            }
+        })
         .manage(Mutex::new(AppState::new()))
         .invoke_handler(tauri::generate_handler![
             vault_exists,
@@ -472,6 +643,10 @@ pub fn run() {
             restore_backup,
             export_migration_package,
             import_migration_package,
+            has_preimport_backup,
+            restore_preimport_backup,
+            change_master_password,
+            finish_close,
         ])
         .run(tauri::generate_context!())
         .expect("启动失败");

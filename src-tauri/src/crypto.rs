@@ -17,14 +17,29 @@ const VERSION: u16 = 1;
 const SALT_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
 
-// Argon2id 参数 (PRD 7.1)
+// Argon2id 默认参数 (PRD 7.1)
 const ARGON2_M: u32 = 65536; // 64 MB
 const ARGON2_T: u32 = 3;
 const ARGON2_P: u32 = 4;
 
+/// 从文件头解析 Argon2 参数（JSON）。解析失败或越界时回退默认值。
+/// 回退是安全的：旧版本文件写入的即默认参数，JSON 损坏时文件本身已不可信。
+fn parse_params(bytes: &[u8]) -> (u32, u32, u32) {
+    let fallback = (ARGON2_M, ARGON2_T, ARGON2_P);
+    let v: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(v) => v,
+        Err(_) => return fallback,
+    };
+    let m = v.get("m").and_then(|x| x.as_u64()).unwrap_or(ARGON2_M as u64) as u32;
+    let t = v.get("t").and_then(|x| x.as_u64()).unwrap_or(ARGON2_T as u64) as u32;
+    let p = v.get("p").and_then(|x| x.as_u64()).unwrap_or(ARGON2_P as u64) as u32;
+    // 合理性钳制，防止被篡改的头触发超大内存分配
+    (m.clamp(8192, 4_194_304), t.clamp(1, 20), p.clamp(1, 32))
+}
+
 /// Argon2id 密钥派生 → 32 字节 AES-256 密钥
-fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
-    let params = Params::new(ARGON2_M, ARGON2_T, ARGON2_P, Some(32))
+fn derive_key(password: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
+    let params = Params::new(m, t, p, Some(32))
         .map_err(|e| format!("KDF 参数错误: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; 32];
@@ -39,7 +54,7 @@ pub fn encrypt_and_save(path: &Path, password: &str, plaintext: &str) -> Result<
     let mut salt = [0u8; SALT_SIZE];
     rand::thread_rng().fill_bytes(&mut salt);
 
-    let mut key = derive_key(password, &salt)?;
+    let mut key = derive_key(password, &salt, ARGON2_M, ARGON2_T, ARGON2_P)?;
     // 锁页：防止密钥被换出到磁盘
     secure_mem::mlock_array(&key);
 
@@ -107,12 +122,14 @@ pub fn decrypt_file(path: &Path, password: &str) -> Result<String, String> {
         return Err("文件内容不完整".into());
     }
 
+    // 从文件头读取 KDF 参数（损坏时回退默认值）
+    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
     let rest = &data[header_len..];
 
     let nonce_bytes = &rest[..NONCE_SIZE];
     let ciphertext = &rest[NONCE_SIZE..];
 
-    let mut key = derive_key(password, salt)?;
+    let mut key = derive_key(password, salt, m, t, p)?;
     // 锁页：防止密钥被换出到磁盘
     secure_mem::mlock_array(&key);
 
@@ -157,7 +174,7 @@ pub fn encrypt_migration_package(
     let mut salt = [0u8; SALT_SIZE];
     rand::thread_rng().fill_bytes(&mut salt);
 
-    let mut key = derive_key(password, &salt)?;
+    let mut key = derive_key(password, &salt, ARGON2_M, ARGON2_T, ARGON2_P)?;
     secure_mem::mlock_array(&key);
 
     let mut nonce_bytes = [0u8; NONCE_SIZE];
@@ -216,12 +233,14 @@ pub fn decrypt_migration_package(path: &Path, password: &str) -> Result<String, 
         return Err("迁移包内容不完整".into());
     }
 
+    // 从文件头读取 KDF 参数（损坏时回退默认值）
+    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
     let rest = &data[header_len..];
 
     let nonce_bytes = &rest[..NONCE_SIZE];
     let ciphertext = &rest[NONCE_SIZE..];
 
-    let mut key = derive_key(password, salt)?;
+    let mut key = derive_key(password, salt, m, t, p)?;
     secure_mem::mlock_array(&key);
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
@@ -331,6 +350,57 @@ mod tests {
         encrypt_and_save(&path, pw, content).unwrap();
         let decrypted = decrypt_file(&path, pw).unwrap();
         assert_eq!(decrypted, content);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_params_parsed_from_header() {
+        // 正常头 → 默认参数
+        let (m, t, p) = parse_params(br#"{"m":65536,"t":3,"p":4}"#);
+        assert_eq!((m, t, p), (ARGON2_M, ARGON2_T, ARGON2_P));
+        // 自定义参数应被读出
+        let (m, t, p) = parse_params(br#"{"m":131072,"t":5,"p":8}"#);
+        assert_eq!((m, t, p), (131072, 5, 8));
+        // 损坏 JSON → 回退默认
+        let (m, t, p) = parse_params(b"not json");
+        assert_eq!((m, t, p), (ARGON2_M, ARGON2_T, ARGON2_P));
+        // 超大参数 → 钳制
+        let (m, _t, _p) = parse_params(br#"{"m":999999999,"t":3,"p":4}"#);
+        assert_eq!(m, 4_194_304);
+    }
+
+    #[test]
+    fn test_file_with_custom_params_roundtrip() {
+        // 手工构造一个使用不同 KDF 参数的文件，验证解密真的读头而不是用编译期常量
+        let path = tmp_path("customparams.pwbook");
+        let pw = "custom_params_pw";
+        let (m, t, p) = (8192u32, 1u32, 1u32); // 测试用小参数，派生快
+
+        let mut salt = [0u8; SALT_SIZE];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
+        let key = derive_key(pw, &salt, m, t, p).unwrap();
+        let mut nonce_bytes = [0u8; NONCE_SIZE];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce_bytes);
+        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), "custom params content".as_bytes())
+            .unwrap();
+
+        let params_bytes = serde_json::json!({"m": m, "t": t, "p": p}).to_string().into_bytes();
+        let mut data = Vec::new();
+        data.extend_from_slice(MAGIC);
+        data.extend_from_slice(&VERSION.to_le_bytes());
+        data.extend_from_slice(&(SALT_SIZE as u16).to_le_bytes());
+        data.extend_from_slice(&salt);
+        data.extend_from_slice(&(params_bytes.len() as u16).to_le_bytes());
+        data.extend_from_slice(&params_bytes);
+        data.extend_from_slice(&nonce_bytes);
+        data.extend_from_slice(&ct);
+        fs::write(&path, &data).unwrap();
+
+        // 用读头参数解密 → 成功
+        assert_eq!(decrypt_file(&path, pw).unwrap(), "custom params content");
 
         let _ = fs::remove_file(&path);
     }

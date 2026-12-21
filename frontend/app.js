@@ -4,6 +4,51 @@
  */
 const { invoke } = window.__TAURI__.core;
 
+// ── 设置持久化：localStorage 即时恢复 + 后端 settings.json 权威存储 ──
+var _savePatchTimer = null;
+function persistSettings(patch) {
+  clearTimeout(_savePatchTimer);
+  _savePatchTimer = setTimeout(() => {
+    invoke('set_settings', { patch }).catch(() => {});
+  }, 400);
+}
+
+// 启动时以后端为准恢复设置；首次运行（后端无文件）则把 localStorage 旧值迁移上去
+(function syncSettingsFromBackend() {
+  invoke('get_settings').then(res => {
+    if (!res || !res.settings) return;
+    const st = res.settings;
+    if (res.fresh) {
+      // 迁移：老版本设置存 localStorage，后端还没有 → 推上去
+      let theme = 'dark', font = fontSize, cap = true;
+      try {
+        theme = localStorage.getItem('pwbook-theme') || 'dark';
+        const f = parseInt(localStorage.getItem('pwbook-font'), 10);
+        if (f >= 12 && f <= 26) font = f;
+        cap = localStorage.getItem('pwbook-capture') !== 'off';
+      } catch (e) {}
+      persistSettings({ theme, fontSize: font, captureProtect: cap });
+      if (font !== fontSize) { fontSize = font; applyFontSize(); }
+      if (theme !== (localStorage.getItem('pwbook-theme') || 'dark')) applyTheme(theme);
+      if (cap !== captureOn) { captureOn = cap; renderCaptureBtn(); }
+      return;
+    }
+    // 后端已有设置 → 权威应用
+    if (st.theme) applyTheme(st.theme);
+    if (st.fontSize && st.fontSize !== fontSize) { fontSize = st.fontSize; applyFontSize(); }
+    if (typeof st.captureProtect === 'boolean' && st.captureProtect !== captureOn) {
+      captureOn = st.captureProtect;
+      renderCaptureBtn();
+      invoke('set_capture_protect', { enabled: captureOn }).catch(() => {});
+    }
+    const el = $('update-url-input');
+    if (el && document.activeElement !== el) el.value = st.update_url || '';
+    const hint = $('update-url-hint');
+    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '未配置（不联网检查）';
+  }).catch(() => {});
+})();
+
+
 // ── 状态 ──────────────────────────────────────────────
 const state = {
   screen: 'setup',
@@ -151,50 +196,6 @@ applyFontSize();
 $('btn-font-up').addEventListener('click', () => changeFont(2));
 $('btn-font-down').addEventListener('click', () => changeFont(-2));
 
-
-// ── 设置持久化：localStorage 即时恢复 + 后端 settings.json 权威存储 ──
-let _savePatchTimer = null;
-function persistSettings(patch) {
-  clearTimeout(_savePatchTimer);
-  _savePatchTimer = setTimeout(() => {
-    invoke('set_settings', { patch }).catch(() => {});
-  }, 400);
-}
-
-// 启动时以后端为准恢复设置；首次运行（后端无文件）则把 localStorage 旧值迁移上去
-(function syncSettingsFromBackend() {
-  invoke('get_settings').then(res => {
-    if (!res || !res.settings) return;
-    const st = res.settings;
-    if (res.fresh) {
-      // 迁移：老版本设置存 localStorage，后端还没有 → 推上去
-      let theme = 'dark', font = fontSize, cap = true;
-      try {
-        theme = localStorage.getItem('pwbook-theme') || 'dark';
-        const f = parseInt(localStorage.getItem('pwbook-font'), 10);
-        if (f >= 12 && f <= 26) font = f;
-        cap = localStorage.getItem('pwbook-capture') !== 'off';
-      } catch (e) {}
-      persistSettings({ theme, fontSize: font, captureProtect: cap });
-      if (font !== fontSize) { fontSize = font; applyFontSize(); }
-      if (theme !== (localStorage.getItem('pwbook-theme') || 'dark')) applyTheme(theme);
-      if (cap !== captureOn) { captureOn = cap; renderCaptureBtn(); }
-      return;
-    }
-    // 后端已有设置 → 权威应用
-    if (st.theme) applyTheme(st.theme);
-    if (st.fontSize && st.fontSize !== fontSize) { fontSize = st.fontSize; applyFontSize(); }
-    if (typeof st.captureProtect === 'boolean' && st.captureProtect !== captureOn) {
-      captureOn = st.captureProtect;
-      renderCaptureBtn();
-      invoke('set_capture_protect', { enabled: captureOn }).catch(() => {});
-    }
-    const el = $('update-url-input');
-    if (el && document.activeElement !== el) el.value = st.update_url || '';
-    const hint = $('update-url-hint');
-    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '未配置（不联网检查）';
-  }).catch(() => {});
-})();
 
 // ── 失焦模糊（隐私保护）────────────────────────────────
 const privacyOverlay = $('privacy-overlay');

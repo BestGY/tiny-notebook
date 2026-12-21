@@ -1,7 +1,7 @@
 {
-    "notes":  "密文分享升级：解密结果自动显示\u0027来自：某某\u0027（发件人身份写入密文，对照联系人表解析）；联系人列表显示数量、支持继续添加多个朋友。",
-    "released":  "2026-12-21 14:39",
+    "notes":  "多联系人体验修正：重复粘贴同一公钥时明确提示\u0027同一公钥=同一身份\u0027（更名/更新），不再静默替换。",
+    "released":  "2026-12-21 14:45",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.4",
-    "sha256":  "a4c73064074007b0ab4e741254aab348311202b0e8a6347b83ab650d7fe534bf"
+    "version":  "1.5.5",
+    "sha256":  "ca3b3f173d3091afa0ace93ddd4cfb2337914d73e329806ff4f6f48dca26b7a4"
 }

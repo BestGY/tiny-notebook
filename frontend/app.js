@@ -53,6 +53,7 @@ function applyTheme(themeId) {
     document.documentElement.setAttribute('data-theme', themeId);
   }
   try { localStorage.setItem('pwbook-theme', themeId); } catch(e) {}
+  persistSettings({ theme: themeId });
 }
 
 function cycleTheme() {
@@ -86,6 +87,7 @@ function applyFontSize() {
   editorText.style.fontSize = fontSize + 'px';
   editorText.style.lineHeight = '1.75';
   try { localStorage.setItem('pwbook-font', String(fontSize)); } catch (e) {}
+  persistSettings({ fontSize });
   const lab = $('font-size-label');
   if (lab) lab.textContent = fontSize + 'px';
 }
@@ -100,6 +102,51 @@ function changeFont(delta) {
 applyFontSize();
 $('btn-font-up').addEventListener('click', () => changeFont(2));
 $('btn-font-down').addEventListener('click', () => changeFont(-2));
+
+
+// ── 设置持久化：localStorage 即时恢复 + 后端 settings.json 权威存储 ──
+let _savePatchTimer = null;
+function persistSettings(patch) {
+  clearTimeout(_savePatchTimer);
+  _savePatchTimer = setTimeout(() => {
+    invoke('set_settings', { patch }).catch(() => {});
+  }, 400);
+}
+
+// 启动时以后端为准恢复设置；首次运行（后端无文件）则把 localStorage 旧值迁移上去
+(function syncSettingsFromBackend() {
+  invoke('get_settings').then(res => {
+    if (!res || !res.settings) return;
+    const st = res.settings;
+    if (res.fresh) {
+      // 迁移：老版本设置存 localStorage，后端还没有 → 推上去
+      let theme = 'dark', font = fontSize, cap = true;
+      try {
+        theme = localStorage.getItem('pwbook-theme') || 'dark';
+        const f = parseInt(localStorage.getItem('pwbook-font'), 10);
+        if (f >= 12 && f <= 26) font = f;
+        cap = localStorage.getItem('pwbook-capture') !== 'off';
+      } catch (e) {}
+      persistSettings({ theme, fontSize: font, captureProtect: cap });
+      if (font !== fontSize) { fontSize = font; applyFontSize(); }
+      if (theme !== (localStorage.getItem('pwbook-theme') || 'dark')) applyTheme(theme);
+      if (cap !== captureOn) { captureOn = cap; renderCaptureBtn(); }
+      return;
+    }
+    // 后端已有设置 → 权威应用
+    if (st.theme) applyTheme(st.theme);
+    if (st.fontSize && st.fontSize !== fontSize) { fontSize = st.fontSize; applyFontSize(); }
+    if (typeof st.captureProtect === 'boolean' && st.captureProtect !== captureOn) {
+      captureOn = st.captureProtect;
+      renderCaptureBtn();
+      invoke('set_capture_protect', { enabled: captureOn }).catch(() => {});
+    }
+    const el = $('update-url-input');
+    if (el && document.activeElement !== el) el.value = st.update_url || '';
+    const hint = $('update-url-hint');
+    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '未配置（不联网检查）';
+  }).catch(() => {});
+})();
 
 // ── 失焦模糊（隐私保护）────────────────────────────────
 const privacyOverlay = $('privacy-overlay');
@@ -1030,18 +1077,12 @@ $('btn-check-update').addEventListener('click', async () => {
 });
 
 // 更新地址读写
-invoke('get_update_url').then(u => {
-  const el = $('update-url-input');
-  if (el && u) el.value = u;
-  const hint = $('update-url-hint');
-  if (hint) hint.textContent = u ? '已启用远程更新源' : '未配置（不联网检查）';
-}).catch(() => {});
-$('btn-save-update-url').addEventListener('click', async () => {
+$('update-url-input').addEventListener('change', async () => {
   const u = $('update-url-input').value.trim();
   try {
-    await invoke('set_update_url', { url: u });
+    await invoke('set_settings', { patch: { updateUrl: u } });
     $('update-url-hint').textContent = u ? '已保存并启用' : '已清空（不联网检查）';
-    toast('更新设置已保存', 'success');
+    toast('更新地址已保存', 'success', 1500);
   } catch (e) { toast(typeof e === 'string' ? e : '保存失败', 'danger'); }
 });
 
@@ -1107,6 +1148,7 @@ async function applyCapture(on) {
     await invoke('set_capture_protect', { enabled: on });
     captureOn = on;
     try { localStorage.setItem('pwbook-capture', on ? 'on' : 'off'); } catch (e) {}
+    persistSettings({ captureProtect: on });
     renderCaptureBtn();
     toast(on ? '截屏保护已开启' : '截屏保护已关闭（窗口可被截图，调试完记得开回来）', on ? 'success' : 'warn', 2500);
   } catch (e) {

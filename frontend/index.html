@@ -371,6 +371,20 @@
     </div>
   </div>
 
+  <!-- In-app Confirm/Prompt Dialog (替代原生 confirm/prompt 的 tauri.localhost 标题) -->
+  <div id="tn-dialog" style="display:none; position:fixed; inset:0; z-index:10000; background:rgba(0,0,0,.6); align-items:center; justify-content:center;">
+    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; padding:22px 24px; width:340px; box-shadow:0 16px 48px rgba(0,0,0,.4);">
+      <div id="tn-dialog-msg" style="font-size:13px; color:var(--fg); line-height:1.6; margin-bottom:14px; white-space:pre-wrap;"></div>
+      <div id="tn-dialog-input-wrap" style="display:none; margin-bottom:14px;">
+        <input id="tn-dialog-input" class="form-input" type="text" autocomplete="off" maxlength="20" style="height:36px;">
+      </div>
+      <div style="display:flex; gap:10px; justify-content:flex-end;">
+        <button class="btn btn-ghost" id="tn-dialog-cancel" style="min-width:72px;">取消</button>
+        <button class="btn btn-primary" id="tn-dialog-ok" style="min-width:72px;">确定</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div data-component="toast-container" id="toast-container"></div>
 

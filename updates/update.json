@@ -1,7 +1,7 @@
 {
-    "notes":  "1.4.4~1.4.7 合集：允许简单密码选项(建库/改密可勾)；加密弹窗新增复制密文按钮；自动更新改为每次启动仅检测一次；修复远程一键更新点击无反应并增加下载/校验/安装进度提示；弹窗按钮规格全统一。",
-    "released":  "2026-12-21 11:02",
+    "notes":  "标题栏显示版本号(v1.4.8)，与安装包版本一致，一眼确认当前运行版本。",
+    "released":  "2026-12-21 13:03",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.4.7",
-    "sha256":  "74de1beac5a9b5a13494f6a3d387adfdcc684e0122bcba802094d34d5754b1eb"
+    "version":  "1.4.8",
+    "sha256":  "c723ea777166cda0cc455c59a7895b318d9fd1263373eaaaa91a826f414d813f"
 }

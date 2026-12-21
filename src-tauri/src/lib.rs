@@ -1082,29 +1082,30 @@ fn install_update(app: tauri::AppHandle, package_path: String) -> Result<String,
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        if package_path.contains('"') {
+        if package_path.contains('\'') || package_path.contains('"') {
             return Err("安装包路径包含非法字符".into());
         }
-        // 静默安装到当前程序所在目录（NSIS /D 必须放最后），避免装到别处
-        // 导致新旧两份程序、vault 找不到。
-        let dir = pkg.parent()
-            .and_then(|p| std::env::current_exe().ok())
+        // 静默安装到当前程序所在目录（NSIS /D 放最后），避免装到别处导致
+        // 新旧两份程序、vault 找不到。
+        let dir = std::env::current_exe()
+            .ok()
             .and_then(|e| e.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let dir_str = dir.display().to_string();
-        if dir_str.contains('"') {
+        if dir_str.contains('\'') {
             return Err("安装目录路径包含非法字符".into());
         }
-        // raw_arg：整条命令行原样交给 cmd（Command::args 会把 " 转成 \"，
-        // cmd 不认这种转义，会报"找不到 '\' "）
-        let cmdline = format!(
-            r#"/C ping -n 3 127.0.0.1 >nul & start "" "{}" /S /D="{}""#,
+        // 用 PowerShell Start-Process 延迟 2 秒拉起安装器（等本进程退出释放
+        // 文件锁）。不用 cmd：cmd.exe 在 DETACHED_PROCESS 下仍会自建可见
+        // 控制台（实测弹 ping 窗口且不执行安装），且引号/&解析不稳。
+        // CREATE_NO_WINDOW(0x08000000) 才能真正无窗；中文+空格路径已实测。
+        let ps = format!(
+            "Start-Sleep -Seconds 2; Start-Process -FilePath '{}' -ArgumentList '/S','/D=\"{}\"'",
             package_path, dir_str
         );
-        std::process::Command::new("cmd")
-            .raw_arg(cmdline)
-            // DETACHED_PROCESS：无控制台窗口，且与本进程解绑
-            .creation_flags(0x0000_0008)
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("无法启动安装程序: {e}"))?;
     }

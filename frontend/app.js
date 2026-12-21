@@ -4,6 +4,36 @@
  */
 const { invoke } = window.__TAURI__.core;
 
+
+// ── 应用内确认/输入框（替代原生 confirm/prompt，去掉 "tauri.localhost 显示"）──
+function tnDialog({ message, input = null, okText = '确定', cancelText = '取消' }) {
+  return new Promise(resolve => {
+    const box = $('tn-dialog');
+    $('tn-dialog-msg').textContent = message;
+    const wrap = $('tn-dialog-input-wrap');
+    const inp = $('tn-dialog-input');
+    if (input === null) { wrap.style.display = 'none'; inp.value = ''; }
+    else { wrap.style.display = ''; inp.value = input; }
+    $('tn-dialog-ok').textContent = okText;
+    $('tn-dialog-cancel').textContent = cancelText;
+    box.style.display = 'flex';
+    if (input !== null) setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    const done = val => {
+      box.style.display = 'none';
+      $('tn-dialog-ok').onclick = $('tn-dialog-cancel').onclick = null;
+      box.onclick = null;
+      inp.onkeydown = null;
+      resolve(val);
+    };
+    $('tn-dialog-ok').onclick = () => done(input === null ? true : (inp.value.trim() || null));
+    $('tn-dialog-cancel').onclick = () => done(input === null ? false : null);
+    box.onclick = e => { if (e.target === box) done(input === null ? false : null); };
+    inp.onkeydown = e => { if (e.key === 'Enter') $('tn-dialog-ok').click(); if (e.key === 'Escape') $('tn-dialog-cancel').click(); };
+  });
+}
+const tnConfirm = (msg, okText) => tnDialog({ message: msg, okText: okText || '确定' });
+const tnPrompt = (msg, def) => tnDialog({ message: msg, input: def || '' });
+
 // ── 设置持久化：localStorage 即时恢复 + 后端 settings.json 权威存储 ──
 var _savePatchTimer = null;
 function persistSettings(patch) {
@@ -41,10 +71,11 @@ function persistSettings(patch) {
       renderCaptureBtn();
       invoke('set_capture_protect', { enabled: captureOn }).catch(() => {});
     }
+    const DEFAULT_URL = 'https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json';
     const el = $('update-url-input');
-    if (el && document.activeElement !== el) el.value = st.update_url || '';
+    if (el && document.activeElement !== el) el.value = st.update_url || DEFAULT_URL;
     const hint = $('update-url-hint');
-    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '未配置（不联网检查）';
+    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '默认官方源已填入，点保存或修改即启用';
   }).catch(() => {});
 })();
 
@@ -448,10 +479,10 @@ function addTab() {
   editorText.focus();
 }
 
-function closeTab(id) {
+async function closeTab(id) {
   if (docs.tabs.length <= 1) { toast('至少保留一个标签', 'info'); return; }
   const t = docs.tabs.find(x => x.id === id);
-  if (t && t.content.trim() && !confirm(`删除标签「${t.name}」及其全部内容？此操作不可撤销。`)) return;
+  if (t && t.content.trim() && !(await tnConfirm(`删除标签「${t.name}」及其全部内容？此操作不可撤销。`, '删除'))) return;
   commitEditorToTab();
   const idx = docs.tabs.findIndex(x => x.id === id);
   docs.tabs.splice(idx, 1);
@@ -463,10 +494,10 @@ function closeTab(id) {
   doSave();
 }
 
-function renameTab(id) {
+async function renameTab(id) {
   const t = docs.tabs.find(x => x.id === id);
   if (!t) return;
-  const name = prompt('标签名称：', t.name);
+  const name = await tnPrompt('标签名称：', t.name);
   if (name === null) return;
   const v = name.trim().slice(0, 20);
   if (v) { t.name = v; renderTabs(); doSave(); }
@@ -767,10 +798,10 @@ function replaceOne() {
   runSearch(); // 重建匹配列表，自动跳到下一个
 }
 
-function replaceAll() {
+async function replaceAll() {
   if (!state.searchMatches.length) { runSearch(); if (!state.searchMatches.length) return; }
   const count = state.searchMatches.length;
-  if (!confirm(`确定替换全部 ${count} 处匹配吗？`)) return;
+  if (!(await tnConfirm(`确定替换全部 ${count} 处匹配吗？`, '替换全部'))) return;
   const query = $('search-input').value;
   const repl = $('replace-input').value;
   const caseSensitive = $('search-case').checked;
@@ -909,7 +940,7 @@ async function checkBackup() {
 }
 
 $('btn-restore').addEventListener('click', async () => {
-  if (!confirm('确定要从上次备份恢复吗？当前未保存的内容将被覆盖。')) return;
+  if (!(await tnConfirm('确定要从上次备份恢复吗？当前未保存的内容将被覆盖。', '恢复'))) return;
   try {
     const content = await invoke('restore_backup');
     docs = parseDocs(content);
@@ -1124,7 +1155,7 @@ async function checkPreimport() {
 }
 
 $('btn-preimport').addEventListener('click', async () => {
-  if (!confirm('确定回退到上次导入迁移包之前的密码库吗？\n当前库将被替换，回退后需重新解锁。')) return;
+  if (!(await tnConfirm('确定回退到上次导入迁移包之前的密码库吗？\n当前库将被替换，回退后需重新解锁。', '回退'))) return;
   try {
     const msg = await invoke('restore_preimport_backup');
     // 后端已锁定 → 切回解锁页
@@ -1433,7 +1464,7 @@ function renderShareModal() {
       }
     });
     $('btn-reset-identity').addEventListener('click', async () => {
-      if (!confirm('重置将作废旧私钥——朋友之前收到的密文将无法再解密，且需重新互发公钥。确定？')) return;
+      if (!(await tnConfirm('重置将作废旧私钥——朋友之前收到的密文将无法再解密，且需重新互发公钥。确定？', '重置'))) return;
       try {
         await invoke('share_reset');
         await refreshShareState();

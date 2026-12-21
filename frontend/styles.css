@@ -548,12 +548,12 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 #share-bubble {
   position: absolute; z-index: 120; display: none;
   padding: 6px 13px; border-radius: var(--radius-pill);
-  background: var(--primary); color: #fff;
+  background: linear-gradient(135deg, #7c3aed, #a855f7); color: #fff;
   font-size: 12px; font-weight: 500; cursor: pointer;
-  box-shadow: var(--shadow); white-space: nowrap; user-select: none;
+  box-shadow: 0 4px 16px rgba(124,58,237,.45); white-space: nowrap; user-select: none;
   animation: searchIn .15s ease both;
 }
-#share-bubble:hover { background: var(--primary-hover); }
+#share-bubble:hover { background: linear-gradient(135deg, #8b5cf6, #c084fc); }
 
 /* 设置弹窗行 */
 .set-row { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); }

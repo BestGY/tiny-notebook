@@ -562,3 +562,46 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 .set-ctrl { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 .set-ctrl .btn { height: 28px; padding: 0 10px; font-size: 12px; }
 .set-theme.active { color: var(--primary); border: 1px solid var(--primary); }
+
+/* ── 底部标签栏（类 Excel）──────────────────────────── */
+[data-component="tab-bar"] {
+  display: flex; align-items: stretch; gap: 2px;
+  height: 30px; min-height: 30px;
+  padding: 0 8px;
+  background: var(--bg-card);
+  border-top: 1px solid var(--border);
+  overflow-x: auto; scrollbar-width: none;
+}
+[data-component="tab-bar"]::-webkit-scrollbar { display: none; }
+.tab-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 12px; margin-top: 3px;
+  font-size: 12px; color: var(--fg-dim);
+  background: transparent;
+  border: 1px solid transparent; border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer; white-space: nowrap; user-select: none;
+  max-width: 160px;
+  transition: color .15s, background .15s;
+}
+.tab-item:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.tab-item.active {
+  color: var(--primary); background: var(--bg);
+  border-color: var(--border);
+  font-weight: 600;
+}
+.tab-item .tab-name { overflow: hidden; text-overflow: ellipsis; }
+.tab-item .tab-dirty { color: var(--warn); font-size: 10px; display: none; }
+.tab-item.dirty .tab-dirty { display: inline; }
+.tab-item .tab-close {
+  font-size: 11px; color: var(--fg-muted); padding: 0 2px; border-radius: 4px;
+  visibility: hidden;
+}
+.tab-item:hover .tab-close { visibility: visible; }
+.tab-item .tab-close:hover { color: var(--danger); background: var(--danger-bg); }
+.tab-add {
+  display: flex; align-items: center; padding: 0 10px; margin-top: 3px;
+  font-size: 14px; color: var(--fg-muted); cursor: pointer; user-select: none;
+  border-radius: 8px 8px 0 0;
+}
+.tab-add:hover { color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }

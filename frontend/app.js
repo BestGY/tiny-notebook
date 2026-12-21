@@ -22,6 +22,54 @@ const state = {
   searchOpen: false,
 };
 
+// ── 多标签文档模型：vault 里存整个 JSON 文档（全部标签一起加密/备份/迁移）──
+let docs = { __tnote: 1, active: '', tabs: [] };
+
+function serializeDocs() { return JSON.stringify(docs); }
+
+function parseDocs(raw) {
+  if (raw && raw.indexOf('{"__tnote":1') === 0) {
+    try {
+      const d = JSON.parse(raw);
+      if (d && Array.isArray(d.tabs) && d.tabs.length) {
+        if (!d.tabs.some(t => t.id === d.active)) d.active = d.tabs[0].id;
+        return d;
+      }
+    } catch (e) { /* 落到旧版迁移 */ }
+  }
+  // 旧版单文档纯文本 → 自动迁移为"默认"标签
+  return { __tnote: 1, active: 't1', tabs: [{ id: 't1', name: '默认', content: raw || '' }] };
+}
+
+function newTabId() {
+  return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function activeTab() {
+  return docs.tabs.find(t => t.id === docs.active) || docs.tabs[0];
+}
+
+function commitEditorToTab() {
+  const t = activeTab();
+  if (t) t.content = editorText.value;
+}
+
+function markDirty() {
+  commitEditorToTab();
+  const ser = serializeDocs();
+  state.text = ser;
+  state.dirty = ser !== state.savedText;
+  charCount.textContent = `字符数：${editorText.value.length}`;
+  if (state.dirty) {
+    saveStatus.className = 'unsaved';
+    saveStatus.innerHTML = '<span>●</span> 未保存';
+  } else {
+    saveStatus.className = 'saved';
+    saveStatus.innerHTML = '<span>✓</span> 已保存';
+  }
+  renderTabs();
+}
+
 // ── DOM 引用 ──────────────────────────────────────────
 const $ = (id) => document.getElementById(id);
 const setupPw = $('setup-pw');
@@ -250,9 +298,11 @@ async function doSetup() {
 
   try {
     await invoke('create_vault', { password: pw });
-    state.text = '';
-    state.savedText = '';
+    docs = parseDocs('');
+    editorText.value = '';
+    state.text = state.savedText = '';
     state.dirty = false;
+    renderTabs();
     state.lastModified = new Date();
     showScreen('editor');
     updateEditorUI();
@@ -283,8 +333,11 @@ async function doUnlock() {
 
   try {
     const content = await invoke('unlock', { password: pw });
+    docs = parseDocs(content);
+    editorText.value = activeTab() ? activeTab().content : '';
+    renderTabs();
     state.text = content;
-    state.savedText = content;
+    state.savedText = serializeDocs();
     state.dirty = false;
     state.lastModified = new Date();
     unlockPw.value = '';
@@ -345,20 +398,82 @@ function startLockout() {
   }, 1000);
 }
 
+// ── 标签栏 ────────────────────────────────────────────
+const tabBar = $('tab-bar');
+
+function renderTabs() {
+  if (!tabBar) return;
+  tabBar.innerHTML = '';
+  docs.tabs.forEach(t => {
+    const el = document.createElement('div');
+    el.className = 'tab-item' + (t.id === docs.active ? ' active' : '');
+    el.innerHTML = `<span class="tab-name"></span><span class="tab-dirty">●</span><span class="tab-close" title="关闭标签">✕</span>`;
+    el.querySelector('.tab-name').textContent = t.name;
+    el.addEventListener('click', e => {
+      if (e.target.classList.contains('tab-close')) { closeTab(t.id); return; }
+      switchTab(t.id);
+    });
+    el.addEventListener('dblclick', () => renameTab(t.id));
+    tabBar.appendChild(el);
+  });
+  const add = document.createElement('div');
+  add.className = 'tab-add';
+  add.textContent = '+';
+  add.title = '新建标签 (Ctrl+T)';
+  add.addEventListener('click', addTab);
+  tabBar.appendChild(add);
+}
+
+function switchTab(id) {
+  if (id === docs.active) return;
+  commitEditorToTab();
+  docs.active = id;
+  const t = activeTab();
+  editorText.value = t ? t.content : '';
+  markDirty();
+  doSave();          // 切标签即落盘，避免未保存内容滞留
+  resetAutoLock();
+  editorText.focus();
+}
+
+function addTab() {
+  commitEditorToTab();
+  const t = { id: newTabId(), name: '新标签', content: '' };
+  docs.tabs.push(t);
+  docs.active = t.id;
+  editorText.value = '';
+  markDirty();
+  doSave();
+  editorText.focus();
+}
+
+function closeTab(id) {
+  if (docs.tabs.length <= 1) { toast('至少保留一个标签', 'info'); return; }
+  const t = docs.tabs.find(x => x.id === id);
+  if (t && t.content.trim() && !confirm(`删除标签「${t.name}」及其全部内容？此操作不可撤销。`)) return;
+  commitEditorToTab();
+  const idx = docs.tabs.findIndex(x => x.id === id);
+  docs.tabs.splice(idx, 1);
+  if (docs.active === id) {
+    docs.active = docs.tabs[Math.max(0, idx - 1)].id;
+    editorText.value = activeTab().content;
+  }
+  markDirty();
+  doSave();
+}
+
+function renameTab(id) {
+  const t = docs.tabs.find(x => x.id === id);
+  if (!t) return;
+  const name = prompt('标签名称：', t.name);
+  if (name === null) return;
+  const v = name.trim().slice(0, 20);
+  if (v) { t.name = v; renderTabs(); doSave(); }
+}
+
 // ── 编辑器 ────────────────────────────────────────────
 editorText.addEventListener('input', () => {
-  const newText = editorText.value;
-  if (newText !== state.savedText) {
-    state.dirty = true;
-    state.text = newText;
-    saveStatus.className = 'unsaved';
-    saveStatus.innerHTML = '<span>●</span> 未保存';
-  } else {
-    state.dirty = false;
-    saveStatus.className = 'saved';
-    saveStatus.innerHTML = '<span>✓</span> 已保存';
-  }
-  charCount.textContent = `字符数：${newText.length}`;
+  markDirty();
   resetAutoLock();
 });
 
@@ -398,14 +513,17 @@ async function doSave() {
   saveStatus.innerHTML = '<span>⟳</span> 保存中...';
 
   try {
-    const result = await invoke('save_content', { content: editorText.value });
+    commitEditorToTab();
+    const payload = serializeDocs();
+    const result = await invoke('save_content', { content: payload });
     if (result === 'unchanged') {
       state.dirty = false;
+      state.savedText = payload;
       saveStatus.className = 'saved';
       saveStatus.innerHTML = '<span>✓</span> 已保存';
       return;
     }
-    state.savedText = editorText.value;
+    state.savedText = payload;
     state.dirty = false;
     state.lastModified = new Date();
     saveStatus.className = 'saved';
@@ -436,7 +554,7 @@ editorText.addEventListener('blur', () => { if (state.dirty) doSave(); });
 // 关窗前兜底保存（Rust 侧 Destroyed 事件还有最后一道 flush）
 window.addEventListener('beforeunload', () => {
   if (state.dirty) {
-    invoke('save_content', { content: editorText.value }).catch(() => {});
+    commitEditorToTab(); invoke('save_content', { content: serializeDocs() }).catch(() => {});
   }
 });
 
@@ -460,8 +578,8 @@ function updateModifiedTime() {
 }
 
 function updateEditorUI() {
-  editorText.value = state.text;
-  charCount.textContent = `字符数：${state.text.length}`;
+  editorText.value = activeTab() ? activeTab().content : '';
+  charCount.textContent = `字符数：${editorText.value.length}`;
   updateModifiedTime();
   saveStatus.className = 'saved';
   saveStatus.innerHTML = '<span>✓</span> 已保存';
@@ -495,9 +613,11 @@ async function doLock(auto = false) {
   // 调用后端清除内存
   try { await invoke('lock_vault'); } catch (e) { /* ignore */ }
 
+  docs = { __tnote: 1, active: '', tabs: [] };
   state.text = '';
   state.savedText = '';
   state.dirty = false;
+  renderTabs();
   clearInterval(state.autoLockTimer);
   clearInterval(state.saveTimer);
   clearInterval(state.updateTimer);
@@ -568,6 +688,10 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (state.screen === 'editor') { fontSize = FONT_DEF; applyFontSize(); toast('字号已重置', 'info', 1200); }
   }
+  if ((e.ctrlKey || e.metaKey) && e.key === 't') {
+    e.preventDefault();
+    if (state.screen === 'editor') addTab();
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'e') {
     e.preventDefault();
     if (state.screen === 'editor') openEncryptModal();
@@ -627,15 +751,8 @@ function closeSearch() {
 
 // ── 替换 ──────────────────────────────────────────────
 function markDirtyAndSave() {
-  const v = editorText.value;
-  state.text = v;
-  state.dirty = v !== state.savedText;
-  charCount.textContent = `字符数：${v.length}`;
-  if (state.dirty) {
-    saveStatus.className = 'unsaved';
-    saveStatus.innerHTML = '<span>●</span> 未保存';
-    doSave(); // 替换属于明确操作，立即落盘
-  }
+  markDirty();
+  if (state.dirty) doSave(); // 替换属于明确操作，立即落盘
 }
 
 function replaceOne() {
@@ -794,10 +911,12 @@ $('btn-restore').addEventListener('click', async () => {
   if (!confirm('确定要从上次备份恢复吗？当前未保存的内容将被覆盖。')) return;
   try {
     const content = await invoke('restore_backup');
+    docs = parseDocs(content);
     state.text = content;
-    state.savedText = content;
+    state.savedText = serializeDocs();
     state.dirty = false;
-    editorText.value = content;
+    editorText.value = activeTab() ? activeTab().content : '';
+    renderTabs();
     charCount.textContent = `字符数：${content.length}`;
     saveStatus.className = 'saved';
     saveStatus.innerHTML = '<span>✓</span> 已保存';
@@ -1008,9 +1127,11 @@ $('btn-preimport').addEventListener('click', async () => {
   try {
     const msg = await invoke('restore_preimport_backup');
     // 后端已锁定 → 切回解锁页
+    docs = { __tnote: 1, active: '', tabs: [] };
     state.text = '';
     state.savedText = '';
     state.dirty = false;
+    renderTabs();
     clearInterval(state.autoLockTimer);
     clearInterval(state.saveTimer);
     showScreen('unlock');
@@ -1489,11 +1610,7 @@ $('btn-dec-append').addEventListener('click', () => {
   const d = new Date().toISOString().slice(0, 10);
   const block = `--- ${d} 收到密文解密\n${lastDecrypted}\n`;
   editorText.value = editorText.value + (editorText.value && !editorText.value.endsWith('\n') ? '\n' : '') + block;
-  state.text = editorText.value;
-  state.dirty = true;
-  charCount.textContent = `字符数：${editorText.value.length}`;
-  saveStatus.className = 'unsaved';
-  saveStatus.innerHTML = '<span>●</span> 未保存';
+  markDirty();
   doSave();
   $('dec-modal').style.display = 'none';
   lastDecrypted = '';

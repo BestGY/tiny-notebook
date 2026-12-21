@@ -725,7 +725,7 @@ const DEFAULT_UPDATE_URL: &str =
     "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json";
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct AppSettings {
     update_url: String,
     theme: String,

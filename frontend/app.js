@@ -73,9 +73,10 @@ function persistSettings(patch) {
     }
     const DEFAULT_URL = 'https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json';
     const el = $('update-url-input');
-    if (el && document.activeElement !== el) el.value = st.update_url || DEFAULT_URL;
+    const savedUrl = st.updateUrl !== undefined ? st.updateUrl : (st.update_url || '');
+    if (el && document.activeElement !== el) el.value = savedUrl || DEFAULT_URL;
     const hint = $('update-url-hint');
-    if (hint) hint.textContent = st.update_url ? '已启用远程更新源' : '默认官方源已填入，点保存或修改即启用';
+    if (hint) hint.textContent = savedUrl ? '已启用远程更新源' : '默认官方源已填入，点保存或修改即启用';
   }).catch(() => {});
 })();
 

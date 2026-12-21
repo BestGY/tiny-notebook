@@ -297,16 +297,16 @@ pub fn decrypt(identity: &ShareIdentity, envelope: &str) -> Result<DecryptResult
 }
 
 // ── 身份文件（用主密码加密，复用 crypto 信封格式）──────
-pub fn save_identity(path: &Path, master_password: &str, identity: &ShareIdentity) -> Result<(), String> {
+pub fn save_identity(path: &Path, master_password: &str, keyfile: Option<&[u8]>, identity: &ShareIdentity) -> Result<(), String> {
     let json = identity.to_json(&crate::chrono_now());
-    crate::crypto::encrypt_and_save(path, master_password, &json)
+    crate::crypto::encrypt_and_save(path, master_password, keyfile, &json)
 }
 
-pub fn load_identity(path: &Path, master_password: &str) -> Result<Option<ShareIdentity>, String> {
+pub fn load_identity(path: &Path, master_password: &str, keyfile: Option<&[u8]>) -> Result<Option<ShareIdentity>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let json = crate::crypto::decrypt_file(path, master_password)?;
+    let json = crate::crypto::decrypt_file(path, master_password, keyfile)?;
     Ok(Some(ShareIdentity::from_json(&json)?))
 }
 

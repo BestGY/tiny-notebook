@@ -27,6 +27,10 @@ struct AppState {
     contacts_path: PathBuf,
     /// 解锁后加载的分享身份（锁定即清除）
     identity: Option<share::ShareIdentity>,
+    /// 二因子密钥文件（%LOCALAPPDATA%\PasswordNote\kf.dat，DPAPI 封装）
+    keyfile_path: PathBuf,
+    /// 解锁期间持有的原始密钥文件字节（锁定即清零）
+    keyfile: Option<Vec<u8>>,
     /// 解锁后暂存主密码（用于自动保存），锁定/退出时 zeroize
     master_password: Option<String>,
     /// 当前解密后的明文内容
@@ -75,6 +79,7 @@ impl AppState {
 
         let share_path = vault_path.with_file_name("share.key");
         let contacts_path = vault_path.with_file_name("contacts.json");
+        let keyfile_path = data_dir.join("kf.dat");
         Self {
             vault_path,
             backup_path: data_dir.join("vault.pwbook.bak"),
@@ -82,6 +87,8 @@ impl AppState {
             throttle_path: data_dir.join("throttle.json"),
             share_path,
             contacts_path,
+            keyfile_path,
+            keyfile: None,
             identity: None,
             master_password: None,
             content: None,
@@ -90,6 +97,10 @@ impl AppState {
 
     fn lock(&mut self) {
         self.identity = None;
+        if let Some(ref mut k) = self.keyfile {
+            k.zeroize();
+        }
+        self.keyfile = None;
         if let Some(ref mut pw) = self.master_password {
             pw.zeroize();
         }
@@ -135,7 +146,7 @@ fn create_vault(
     auth::AuthManager::check_strength(&password)?;
 
     let mut s = state.lock().unwrap();
-    crypto::create_empty_vault(&s.vault_path, &password)?;
+    crypto::create_empty_vault(&s.vault_path, &password, None)?;
 
     // 创建成功后直接进入编辑状态
     s.master_password = Some(password.clone());
@@ -163,10 +174,17 @@ fn unlock(
         return Err(format!("已锁定，请 {} 秒后重试", secs));
     }
 
+    // 二因子：密钥文件存在则先取出（DPAPI 失败直接报错，不消耗尝试次数）
+    let kf = match read_keyfile(&s.keyfile_path) {
+        Ok(k) => k,
+        Err(e) => return Err(e),
+    };
+
     // 尝试解密
-    match crypto::decrypt_file(&s.vault_path, &password) {
+    match crypto::decrypt_file(&s.vault_path, &password, kf.as_deref()) {
         Ok(plaintext) => {
             auth_mgr.reset();
+            s.keyfile = kf;
 
             // 自动备份：每次解锁时保存上一份快照到 AppData（覆盖式）
             let _ = std::fs::copy(&s.vault_path, &s.backup_path);
@@ -174,7 +192,7 @@ fn unlock(
             s.master_password = Some(password.clone());
             s.content = Some(plaintext.clone());
             // 加载分享身份（文件缺失=未初始化，损坏=警告不阻断）
-            s.identity = share::load_identity(&s.share_path, &password)
+            s.identity = share::load_identity(&s.share_path, &password, s.keyfile.as_deref())
                 .unwrap_or_else(|_| None);
             Ok(plaintext)
         }
@@ -210,7 +228,7 @@ fn save_content(
         }
     }
 
-    crypto::encrypt_and_save(&s.vault_path, &pw, &content)?;
+    crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content)?;
     s.content = Some(content);
     Ok("saved".into())
 }
@@ -294,7 +312,7 @@ fn restore_backup(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
         .clone();
 
     // 尝试用当前密码解密备份
-    let content = crypto::decrypt_file(&s.backup_path, &pw)
+    let content = crypto::decrypt_file(&s.backup_path, &pw, s.keyfile.as_deref())
         .map_err(|_| "备份文件无法解密（密码可能已变更）".to_string())?;
 
     // 覆盖当前 vault
@@ -386,6 +404,8 @@ fn export_migration_package(
     // 分享身份与联系人（存在则一并打包，换电脑后旧密文仍可解）
     let share_b64 = std::fs::read(&s.share_path).ok().map(|b| b64_encode(&b));
     let contacts_b64 = std::fs::read(&s.contacts_path).ok().map(|b| b64_encode(&b));
+    // 密钥文件原始字节（内存态）：pwpack 外层已有迁移口令保护
+    let keyfile_b64 = s.keyfile.as_ref().map(|k| b64_encode(k));
 
     // 构建 payload
     let payload = serde_json::json!({
@@ -397,6 +417,7 @@ fn export_migration_package(
             "throttle.json": throttle_b64,
             "share.key": share_b64,
             "contacts.json": contacts_b64,
+            "keyfile": keyfile_b64,
         }
     });
 
@@ -454,6 +475,13 @@ fn import_migration_package(
     }
     std::fs::write(&s.vault_path, &vault_bytes)
         .map_err(|e| format!("写入密码库失败: {e}"))?;
+
+    // 写回密钥文件（原始字节 → 本机 DPAPI 重新封装）
+    if let Some(kf_b64) = payload["files"]["keyfile"].as_str() {
+        if let Ok(raw) = b64_decode(kf_b64) {
+            write_keyfile(&s.keyfile_path, &raw)?;
+        }
+    }
 
     // 写回分享身份与联系人（如果有）
     if let Some(share_b64) = payload["files"]["share.key"].as_str() {
@@ -530,7 +558,7 @@ fn change_master_password(
 
     // 用新密码重新加密当前内容（新 salt + 新 nonce 在 encrypt_and_save 内生成）
     let content = s.content.clone().ok_or("未解锁，无法修改密码")?;
-    crypto::encrypt_and_save(&s.vault_path, &new_password, &content)?;
+    crypto::encrypt_and_save(&s.vault_path, &new_password, s.keyfile.as_deref(), &content)?;
 
     // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
@@ -538,7 +566,7 @@ fn change_master_password(
     // 分享身份文件用旧密码加密过：用新密码重写（若存在）
     if s.identity.is_some() {
         let id = s.identity.as_ref().unwrap();
-        share::save_identity(&s.share_path, &new_password, id)?;
+        share::save_identity(&s.share_path, &new_password, s.keyfile.as_deref(), id)?;
     }
 
     // 内存中的密码槽替换为新密码（先清零旧值，避免明文驻留两份）
@@ -610,7 +638,7 @@ fn share_init(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     }
     let pw = s.master_password.clone().ok_or("未解锁，无法初始化")?;
     let id = share::ShareIdentity::generate();
-    share::save_identity(&s.share_path, &pw, &id)?;
+    share::save_identity(&s.share_path, &pw, s.keyfile.as_deref(), &id)?;
     let pk = id.pubkey_b64.clone();
     s.identity = Some(id);
     Ok(pk)
@@ -712,7 +740,7 @@ fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     let mut s = state.lock().unwrap();
     let pw = s.master_password.clone().ok_or("未解锁，无法重置")?;
     let id = share::ShareIdentity::generate();
-    share::save_identity(&s.share_path, &pw, &id)?;
+    share::save_identity(&s.share_path, &pw, s.keyfile.as_deref(), &id)?;
     let pk = id.pubkey_b64.clone();
     s.identity = Some(id);
     Ok(pk)
@@ -959,6 +987,111 @@ fn enforce_single_instance() {
     }
 }
 
+
+// ── DPAPI（CryptProtectData，用户级）：密钥文件绑定本机当前 Windows 账户 ──
+// 拷走 kf.dat 到其他机器/账户无法解出 → 离机爆破连二因子都拿不到。
+#[cfg(windows)]
+mod dpapi {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    // 裸 extern（与 SetWindowDisplayAffinity 同款写法，advapi32 已由 Tauri 链好）
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_desc: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *const c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            psz_data_desc: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *const c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+        fn LocalFree(h: *mut c_void) -> *mut c_void;
+    }
+
+    // 应用私有熵：其他程序即使调 DPAPI 也解不开我们的 blob
+    const ENTROPY: &[u8] = b"tinynotebook-kf-entropy-v1";
+
+    pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+        let in_blob = DataBlob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+        let ent_blob = DataBlob { cb_data: ENTROPY.len() as u32, pb_data: ENTROPY.as_ptr() as *mut u8 };
+        let desc: Vec<u16> = "TN\0".encode_utf16().collect();
+        let mut out = DataBlob { cb_data: 0, pb_data: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptProtectData(&in_blob, desc.as_ptr(), &ent_blob, std::ptr::null(), std::ptr::null(), 0, &mut out)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let v = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+        unsafe { LocalFree(out.pb_data as *mut c_void) };
+        Some(v)
+    }
+
+    pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+        let in_blob = DataBlob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+        let ent_blob = DataBlob { cb_data: ENTROPY.len() as u32, pb_data: ENTROPY.as_ptr() as *mut u8 };
+        let mut out = DataBlob { cb_data: 0, pb_data: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(&in_blob, std::ptr::null_mut(), &ent_blob, std::ptr::null(), std::ptr::null(), 0, &mut out)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let v = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+        unsafe { LocalFree(out.pb_data as *mut c_void) };
+        Some(v)
+    }
+}
+
+/// kf.dat：TNKF1: + base64(DPAPI blob)
+fn read_keyfile(path: &PathBuf) -> Result<Option<Vec<u8>>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let b64 = text.trim().strip_prefix("TNKF1:").ok_or("密钥文件格式无效")?;
+    let blob = b64_decode(b64)?;
+    #[cfg(windows)]
+    {
+        dpapi::unprotect(&blob)
+            .ok_or_else(|| "密钥文件与本机/本账户不匹配（换机请通过导出迁移包转移）".to_string())
+            .map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = blob;
+        Err("当前平台不支持密钥文件".into())
+    }
+}
+
+fn write_keyfile(path: &PathBuf, raw: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let blob = dpapi::protect(raw).ok_or("DPAPI 加密失败")?;
+        std::fs::write(path, format!("TNKF1:{}", b64_encode(&blob))).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, raw);
+        Err("当前平台不支持密钥文件".into())
+    }
+}
+
 /// 关窗兜底：把后端已知的最新内容同步落盘（正常路径由前端 onCloseRequested 先 flush）
 fn flush_on_exit(state: &Mutex<AppState>) {
     let s = match state.lock() {
@@ -969,9 +1102,63 @@ fn flush_on_exit(state: &Mutex<AppState>) {
         return;
     };
     // 直接重写 vault（内容可能比磁盘新）
-    let _ = crypto::encrypt_and_save(&s.vault_path, &pw, &content);
+    let _ = crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content);
     let mut pw = pw;
     pw.zeroize();
+}
+
+// ── 二因子密钥文件命令 ────────────────────────────────
+#[derive(serde::Serialize)]
+struct KeyfileStatus {
+    enabled: bool,
+}
+
+#[tauri::command]
+fn keyfile_status(state: State<'_, Mutex<AppState>>) -> KeyfileStatus {
+    KeyfileStatus { enabled: state.lock().unwrap().keyfile_path.exists() }
+}
+
+/// 启用：生成 32 字节随机密钥 → DPAPI 落盘 → 用 密码+密钥 重加密 vault 与身份
+#[tauri::command]
+fn keyfile_enable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let mut s = state.lock().unwrap();
+    let pw = s.master_password.clone().ok_or("未解锁，无法操作")?;
+    if s.keyfile_path.exists() {
+        return Err("密钥文件已启用".into());
+    }
+    let mut raw = vec![0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    write_keyfile(&s.keyfile_path, &raw)?;
+    let content = s.content.clone().ok_or("未解锁，无法操作")?;
+    crypto::encrypt_and_save(&s.vault_path, &pw, Some(&raw), &content)?;
+    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
+    if let Some(ref id) = s.identity {
+        share::save_identity(&s.share_path, &pw, Some(&raw), id)?;
+    }
+    s.keyfile = Some(raw);
+    Ok("密钥文件已启用（绑定本机 Windows 账户）。换电脑务必用导出迁移包转移；单独拷 vault 将无法解锁。".into())
+}
+
+/// 停用：用纯密码重加密并删除密钥文件
+#[tauri::command]
+fn keyfile_disable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let mut s = state.lock().unwrap();
+    let pw = s.master_password.clone().ok_or("未解锁，无法操作")?;
+    if !s.keyfile_path.exists() {
+        return Ok("密钥文件未启用".into());
+    }
+    let content = s.content.clone().ok_or("未解锁，无法操作")?;
+    crypto::encrypt_and_save(&s.vault_path, &pw, None, &content)?;
+    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
+    if let Some(ref id) = s.identity {
+        share::save_identity(&s.share_path, &pw, None, id)?;
+    }
+    let _ = std::fs::remove_file(&s.keyfile_path);
+    if let Some(ref mut k) = s.keyfile {
+        k.zeroize();
+    }
+    s.keyfile = None;
+    Ok("密钥文件已停用，恢复单密码模式".into())
 }
 
 // ── 本地更新检测（离线升级）───────────────────────────
@@ -1208,6 +1395,9 @@ pub fn run() {
             share_encrypt,
             share_decrypt,
             share_reset,
+            keyfile_status,
+            keyfile_enable,
+            keyfile_disable,
             install_update,
         ])
         .run(tauri::generate_context!())

@@ -91,8 +91,49 @@ impl AuthManager {
                 password.len()
             ));
         }
+        // 弱口令硬拦截：离线爆破不受"5 次锁定"保护，常见口令必须拒绝
+        if is_common(password) {
+            return Err("该密码属于常见弱口令，极易被暴力破解，请更换".into());
+        }
+        if password.chars().all(|c| c.is_ascii_digit()) {
+            return Err("主密码不能是纯数字（易被字典爆破）".into());
+        }
+        if is_repeat_or_sequential(password) {
+            return Err("主密码不能是重复或连续字符序列（如 aaaaaaaa、12345678）".into());
+        }
         Ok(())
     }
+}
+
+
+/// 常见弱口令黑名单（Top 级 + 中文场景高频），大小写不敏感
+fn is_common(password: &str) -> bool {
+    const COMMON: &[&str] = &[
+        "password", "passwd", "passw0rd", "p@ssw0rd", "password1", "password123",
+        "admin", "admin123", "administrator", "root", "iloveyou", "letmein",
+        "welcome", "welcome1", "qwerty", "qwerty123", "qwertyuiop", "abc123456",
+        "abcd1234", "12345678", "123456789", "1234567890", "11111111", "00000000",
+        "12121212", "66666666", "88888888", "99999999", "a12345678", "asdasd",
+        "monkey", "dragon", "sunshine", "princess", "football", "baseball",
+        "superman", "batman", "trustno1", "starwars", "master", "hello",
+        "changeme", "test1234", "user1234", "woaini", "aini1314",
+    ];
+    let lower = password.to_lowercase();
+    COMMON.contains(&lower.as_str())
+}
+
+/// 全部同一字符，或单调递增/递减序列（12345678、abcdefgh）
+fn is_repeat_or_sequential(password: &str) -> bool {
+    let chars: Vec<char> = password.chars().collect();
+    if chars.len() < MIN_PASSWORD_LENGTH {
+        return false;
+    }
+    if chars.windows(2).all(|w| w[0] == w[1]) {
+        return true;
+    }
+    let asc = chars.windows(2).all(|w| w[1] as i32 - w[0] as i32 == 1);
+    let desc = chars.windows(2).all(|w| w[0] as i32 - w[1] as i32 == 1);
+    asc || desc
 }
 
 #[cfg(test)]
@@ -110,8 +151,19 @@ mod tests {
     fn test_password_strength_min_length() {
         assert!(AuthManager::check_strength("short").is_err());
         assert!(AuthManager::check_strength("1234567").is_err());
-        assert!(AuthManager::check_strength("12345678").is_ok());
         assert!(AuthManager::check_strength("a_very_long_secure_password").is_ok());
+    }
+
+    #[test]
+    fn test_password_strength_blacklist() {
+        assert!(AuthManager::check_strength("12345678").is_err());   // 常见+纯数字
+        assert!(AuthManager::check_strength("password").is_err());
+        assert!(AuthManager::check_strength("PASSWORD1").is_err());  // 大小写不敏感
+        assert!(AuthManager::check_strength("88888888").is_err());   // 重复
+        assert!(AuthManager::check_strength("abcdefgh").is_err());   // 连续
+        assert!(AuthManager::check_strength("87654321").is_err());   // 倒连续
+        assert!(AuthManager::check_strength("kx9#Tv2!Lm").is_ok());
+        assert!(AuthManager::check_strength("woAIde5-Crm2026").is_ok());
     }
 
     #[test]

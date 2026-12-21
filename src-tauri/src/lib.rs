@@ -724,14 +724,23 @@ fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
 const DEFAULT_UPDATE_URL: &str =
     "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
 struct AppSettings {
     update_url: String,
+    theme: String,
+    font_size: u32,
+    capture_protect: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { update_url: DEFAULT_UPDATE_URL.to_string() }
+        Self {
+            update_url: DEFAULT_UPDATE_URL.to_string(),
+            theme: "dark".to_string(),
+            font_size: 14,
+            capture_protect: true,
+        }
     }
 }
 
@@ -747,20 +756,46 @@ fn load_settings(state: &AppState) -> AppSettings {
 }
 
 #[tauri::command]
-fn get_update_url(state: State<'_, Mutex<AppState>>) -> String {
-    load_settings(&state.lock().unwrap()).update_url
+fn get_settings(state: State<'_, Mutex<AppState>>) -> serde_json::Value {
+    let s = state.lock().unwrap();
+    let fresh = !settings_path(&s).exists();
+    serde_json::json!({ "settings": load_settings(&s), "fresh": fresh })
+}
+
+/// 增量更新设置并立即落盘（前端改动即调用，无需保存按钮）
+#[tauri::command]
+fn set_settings(
+    patch: serde_json::Value,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let s = state.lock().unwrap();
+    let mut cur = load_settings(&s);
+    if let Some(v) = patch.get("updateUrl").and_then(|x| x.as_str()) {
+        let v = v.trim().to_string();
+        if !v.is_empty() && !v.starts_with("https://") && !v.starts_with("http://") {
+            return Err("地址需以 https:// 开头".into());
+        }
+        cur.update_url = v;
+    }
+    if let Some(v) = patch.get("theme").and_then(|x| x.as_str()) {
+        if ["dark", "light", "warm", "contrast"].contains(&v) {
+            cur.theme = v.to_string();
+        }
+    }
+    if let Some(v) = patch.get("fontSize").and_then(|x| x.as_u64()) {
+        cur.font_size = (v as u32).clamp(12, 26);
+    }
+    if let Some(v) = patch.get("captureProtect").and_then(|x| x.as_bool()) {
+        cur.capture_protect = v;
+    }
+    let json = serde_json::to_string(&cur).map_err(|e| e.to_string())?;
+    std::fs::write(settings_path(&s), json).map_err(|e| e.to_string())?;
+    Ok(serde_json::to_value(&cur).map_err(|e| e.to_string())?)
 }
 
 #[tauri::command]
-fn set_update_url(url: String, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
-    let url = url.trim().to_string();
-    if !url.is_empty() && !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("地址需以 https:// 开头".into());
-    }
-    let s = state.lock().unwrap();
-    let json = serde_json::to_string(&AppSettings { update_url: url })
-        .map_err(|e| e.to_string())?;
-    std::fs::write(settings_path(&s), json).map_err(|e| e.to_string())
+fn get_update_url(state: State<'_, Mutex<AppState>>) -> String {
+    load_settings(&state.lock().unwrap()).update_url
 }
 
 #[derive(serde::Serialize)]

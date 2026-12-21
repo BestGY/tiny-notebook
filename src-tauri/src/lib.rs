@@ -719,9 +719,20 @@ fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
 }
 
 // ── 远程更新源（可选联网：URL 留空 = 永不请求）──────────
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+/// 官方更新源（Gitee 仓库 raw）。settings.json 不存在时默认启用；
+/// 用户在设置里清空并保存 = 关闭联网检查。
+const DEFAULT_UPDATE_URL: &str =
+    "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AppSettings {
     update_url: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self { update_url: DEFAULT_UPDATE_URL.to_string() }
+    }
 }
 
 fn settings_path(state: &AppState) -> PathBuf {

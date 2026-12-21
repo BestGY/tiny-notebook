@@ -1286,6 +1286,57 @@ $('btn-update-now').addEventListener('click', async () => {
 
 
 
+
+// ── 二因子密钥文件开关 ─────────────────────────────────
+let keyfileOn = false;
+function renderKeyfileBtn() {
+  const el = $('btn-keyfile');
+  if (!el) return;
+  el.textContent = keyfileOn ? '密钥文件·已启用' : '密钥文件·未启用';
+  el.style.color = keyfileOn ? 'var(--success)' : 'var(--fg-muted)';
+}
+invoke('keyfile_status').then(r => { keyfileOn = !!(r && r.enabled); renderKeyfileBtn(); }).catch(() => {});
+
+$('btn-keyfile').addEventListener('click', async () => {
+  const btn = $('btn-keyfile');
+  if (!keyfileOn) {
+    const ok = await tnDialog({
+      message: '启用后解锁需要"主密码 + 本机密钥文件"双因子：\n' +
+               '· 数据库被拷到其他电脑/账户将无法破解\n' +
+               '· 但丢失该密钥文件（如重装系统清掉 AppData）且未走迁移包 = 数据无法解锁\n\n' +
+               '确认启用？',
+      okText: '启用'
+    });
+    if (!ok) return;
+    btn.textContent = '启用中...';
+    try {
+      const msg = await invoke('keyfile_enable');
+      keyfileOn = true;
+      renderKeyfileBtn();
+      toast(msg, 'success', 6000);
+    } catch (e) {
+      renderKeyfileBtn();
+      toast(typeof e === 'string' ? e : '启用失败', 'danger', 5000);
+    }
+  } else {
+    const ok = await tnDialog({
+      message: '停用后恢复单密码模式，本机密钥文件将被删除。确定？',
+      okText: '停用'
+    });
+    if (!ok) return;
+    btn.textContent = '停用中...';
+    try {
+      const msg = await invoke('keyfile_disable');
+      keyfileOn = false;
+      renderKeyfileBtn();
+      toast(msg, 'success');
+    } catch (e) {
+      renderKeyfileBtn();
+      toast(typeof e === 'string' ? e : '停用失败', 'danger');
+    }
+  }
+});
+
 // ── 截屏保护开关（调试可临时关闭，持久化，默认开）────────
 let captureOn = true;
 try { captureOn = localStorage.getItem('pwbook-capture') !== 'off'; } catch (e) {}

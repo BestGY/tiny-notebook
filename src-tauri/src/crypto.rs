@@ -17,9 +17,10 @@ const VERSION: u16 = 1;
 const SALT_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
 
-// Argon2id 默认参数 (PRD 7.1)
-const ARGON2_M: u32 = 65536; // 64 MB
-const ARGON2_T: u32 = 3;
+// Argon2id 默认参数（v1.4 起 256MB/5 轮，把离线爆破成本提高约 6 倍；
+// 旧文件仍按其头部记录的参数解密，无感共存）
+const ARGON2_M: u32 = 262144; // 256 MB
+const ARGON2_T: u32 = 5;
 const ARGON2_P: u32 = 4;
 
 /// 从文件头解析 Argon2 参数（JSON）。解析失败或越界时回退默认值。
@@ -38,23 +39,40 @@ fn parse_params(bytes: &[u8]) -> (u32, u32, u32) {
 }
 
 /// Argon2id 密钥派生 → 32 字节 AES-256 密钥
-fn derive_key(password: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
+/// IKM = 主密码 || 密钥文件字节（二因子，可选）——两者缺一不可
+fn derive_key(
+    password: &str,
+    salt: &[u8],
+    keyfile: Option<&[u8]>,
+    m: u32,
+    t: u32,
+    p: u32,
+) -> Result<[u8; 32], String> {
     let params = Params::new(m, t, p, Some(32))
         .map_err(|e| format!("KDF 参数错误: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut ikm: Vec<u8> = password.as_bytes().to_vec();
+    if let Some(k) = keyfile {
+        ikm.extend_from_slice(k);
+    }
     let mut key = [0u8; 32];
-    argon2
-        .hash_password_into(password.as_bytes(), salt, &mut key)
-        .map_err(|e| format!("密钥派生失败: {e}"))?;
+    let r = argon2.hash_password_into(&ikm, salt, &mut key);
+    ikm.zeroize();
+    r.map_err(|e| format!("密钥派生失败: {e}"))?;
     Ok(key)
 }
 
 /// 加密并原子保存（写临时文件 → 替换）
-pub fn encrypt_and_save(path: &Path, password: &str, plaintext: &str) -> Result<(), String> {
+pub fn encrypt_and_save(
+    path: &Path,
+    password: &str,
+    keyfile: Option<&[u8]>,
+    plaintext: &str,
+) -> Result<(), String> {
     let mut salt = [0u8; SALT_SIZE];
     rand::thread_rng().fill_bytes(&mut salt);
 
-    let mut key = derive_key(password, &salt, ARGON2_M, ARGON2_T, ARGON2_P)?;
+    let mut key = derive_key(password, &salt, keyfile, ARGON2_M, ARGON2_T, ARGON2_P)?;
     // 锁页：防止密钥被换出到磁盘
     secure_mem::mlock_array(&key);
 
@@ -97,7 +115,7 @@ pub fn encrypt_and_save(path: &Path, password: &str, plaintext: &str) -> Result<
 }
 
 /// 解密文件，返回明文
-pub fn decrypt_file(path: &Path, password: &str) -> Result<String, String> {
+pub fn decrypt_file(path: &Path, password: &str, keyfile: Option<&[u8]>) -> Result<String, String> {
     let data = fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
 
     if data.len() < 10 || (&data[0..6] != MAGIC && &data[0..6] != MAGIC_LEGACY) {
@@ -129,7 +147,7 @@ pub fn decrypt_file(path: &Path, password: &str) -> Result<String, String> {
     let nonce_bytes = &rest[..NONCE_SIZE];
     let ciphertext = &rest[NONCE_SIZE..];
 
-    let mut key = derive_key(password, salt, m, t, p)?;
+    let mut key = derive_key(password, salt, keyfile, m, t, p)?;
     // 锁页：防止密钥被换出到磁盘
     secure_mem::mlock_array(&key);
 
@@ -150,14 +168,14 @@ pub fn decrypt_file(path: &Path, password: &str) -> Result<String, String> {
 }
 
 /// 创建空密码库
-pub fn create_empty_vault(path: &Path, password: &str) -> Result<(), String> {
-    encrypt_and_save(path, password, "")
+pub fn create_empty_vault(path: &Path, password: &str, keyfile: Option<&[u8]>) -> Result<(), String> {
+    encrypt_and_save(path, password, keyfile, "")
 }
 
 /// 验证密码是否正确
 #[allow(dead_code)]
-pub fn verify_password(path: &Path, password: &str) -> bool {
-    decrypt_file(path, password).is_ok()
+pub fn verify_password(path: &Path, password: &str, keyfile: Option<&[u8]>) -> bool {
+    decrypt_file(path, password, keyfile).is_ok()
 }
 
 // ── 迁移包 ─────────────────────────────────────────────
@@ -174,7 +192,7 @@ pub fn encrypt_migration_package(
     let mut salt = [0u8; SALT_SIZE];
     rand::thread_rng().fill_bytes(&mut salt);
 
-    let mut key = derive_key(password, &salt, ARGON2_M, ARGON2_T, ARGON2_P)?;
+    let mut key = derive_key(password, &salt, None, ARGON2_M, ARGON2_T, ARGON2_P)?;
     secure_mem::mlock_array(&key);
 
     let mut nonce_bytes = [0u8; NONCE_SIZE];
@@ -240,7 +258,7 @@ pub fn decrypt_migration_package(path: &Path, password: &str) -> Result<String, 
     let nonce_bytes = &rest[..NONCE_SIZE];
     let ciphertext = &rest[NONCE_SIZE..];
 
-    let mut key = derive_key(password, salt, m, t, p)?;
+    let mut key = derive_key(password, salt, None, m, t, p)?;
     secure_mem::mlock_array(&key);
 
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
@@ -275,8 +293,8 @@ mod tests {
         let pw = "test_password_123";
         let content = "Hello, 密码本! Special chars: @#$%^&*()";
 
-        encrypt_and_save(&path, pw, content).unwrap();
-        let decrypted = decrypt_file(&path, pw).unwrap();
+        encrypt_and_save(&path, pw, None, content).unwrap();
+        let decrypted = decrypt_file(&path, pw, None).unwrap();
         assert_eq!(decrypted, content);
 
         let _ = fs::remove_file(&path);
@@ -285,9 +303,9 @@ mod tests {
     #[test]
     fn test_wrong_password_fails() {
         let path = tmp_path("wrongpw.pwbook");
-        encrypt_and_save(&path, "correct_password", "secret data").unwrap();
+        encrypt_and_save(&path, "correct_password", None, "secret data").unwrap();
 
-        let result = decrypt_file(&path, "wrong_password");
+        let result = decrypt_file(&path, "wrong_password", None);
         assert!(result.is_err());
 
         let _ = fs::remove_file(&path);
@@ -296,9 +314,9 @@ mod tests {
     #[test]
     fn test_empty_vault() {
         let path = tmp_path("empty.pwbook");
-        create_empty_vault(&path, "my_secure_pw").unwrap();
+        create_empty_vault(&path, "my_secure_pw", None).unwrap();
 
-        let content = decrypt_file(&path, "my_secure_pw").unwrap();
+        let content = decrypt_file(&path, "my_secure_pw", None).unwrap();
         assert_eq!(content, "");
 
         let _ = fs::remove_file(&path);
@@ -307,10 +325,10 @@ mod tests {
     #[test]
     fn test_verify_password() {
         let path = tmp_path("verify.pwbook");
-        create_empty_vault(&path, "good_pw_123").unwrap();
+        create_empty_vault(&path, "good_pw_123", None).unwrap();
 
-        assert!(verify_password(&path, "good_pw_123"));
-        assert!(!verify_password(&path, "bad_pw"));
+        assert!(verify_password(&path, "good_pw_123", None));
+        assert!(!verify_password(&path, "bad_pw", None));
 
         let _ = fs::remove_file(&path);
     }
@@ -318,7 +336,7 @@ mod tests {
     #[test]
     fn test_file_format_magic() {
         let path = tmp_path("magic.pwbook");
-        encrypt_and_save(&path, "pw12345678", "data").unwrap();
+        encrypt_and_save(&path, "pw12345678", None, "data").unwrap();
 
         let raw = fs::read(&path).unwrap();
         assert_eq!(&raw[0..6], MAGIC); // 当前版本的文件标识
@@ -332,10 +350,10 @@ mod tests {
         let path = tmp_path("overwrite.pwbook");
         let pw = "stable_pw";
 
-        encrypt_and_save(&path, pw, "version 1").unwrap();
-        encrypt_and_save(&path, pw, "version 2 with more content").unwrap();
+        encrypt_and_save(&path, pw, None, "version 1").unwrap();
+        encrypt_and_save(&path, pw, None, "version 2 with more content").unwrap();
 
-        let content = decrypt_file(&path, pw).unwrap();
+        let content = decrypt_file(&path, pw, None).unwrap();
         assert_eq!(content, "version 2 with more content");
 
         let _ = fs::remove_file(&path);
@@ -347,8 +365,8 @@ mod tests {
         let pw = "unicode_pw_test";
         let content = "微信: 账号wx_user 密码 Wx@Secure99!\n支付宝: 138xxxx5678\n🔐🔑🛡️";
 
-        encrypt_and_save(&path, pw, content).unwrap();
-        let decrypted = decrypt_file(&path, pw).unwrap();
+        encrypt_and_save(&path, pw, None, content).unwrap();
+        let decrypted = decrypt_file(&path, pw, None).unwrap();
         assert_eq!(decrypted, content);
 
         let _ = fs::remove_file(&path);
@@ -356,8 +374,11 @@ mod tests {
 
     #[test]
     fn test_params_parsed_from_header() {
-        // 正常头 → 默认参数
+        // 正常头 → 原样读出（v1.4 默认已升级为 256MB/5 轮，此处显式验证读头而非用常量）
         let (m, t, p) = parse_params(br#"{"m":65536,"t":3,"p":4}"#);
+        assert_eq!((m, t, p), (65536, 3, 4));
+        // 新默认参数头
+        let (m, t, p) = parse_params(br#"{"m":262144,"t":5,"p":4}"#);
         assert_eq!((m, t, p), (ARGON2_M, ARGON2_T, ARGON2_P));
         // 自定义参数应被读出
         let (m, t, p) = parse_params(br#"{"m":131072,"t":5,"p":8}"#);
@@ -379,7 +400,7 @@ mod tests {
 
         let mut salt = [0u8; SALT_SIZE];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
-        let key = derive_key(pw, &salt, m, t, p).unwrap();
+        let key = derive_key(pw, &salt, None, m, t, p).unwrap();
         let mut nonce_bytes = [0u8; NONCE_SIZE];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce_bytes);
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
@@ -400,7 +421,7 @@ mod tests {
         fs::write(&path, &data).unwrap();
 
         // 用读头参数解密 → 成功
-        assert_eq!(decrypt_file(&path, pw).unwrap(), "custom params content");
+        assert_eq!(decrypt_file(&path, pw, None).unwrap(), "custom params content");
 
         let _ = fs::remove_file(&path);
     }

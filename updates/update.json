@@ -1,7 +1,7 @@
 {
-    "notes":  "性能优化：保存提速（解锁后保存不再重复派生密钥，2秒→毫秒）；启动更快（release 编译优化+窗口就绪才显示，消除白屏闪烁）。",
-    "released":  "2026-12-21 13:30",
+    "notes":  "标题栏精简为一行：图标+版本+最后修改并排。",
+    "released":  "2026-12-21 13:34",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.1",
-    "sha256":  "23092771ed887471537532afcf47244e9d3896654367e01b0e27852b45bf45ac"
+    "version":  "1.5.2",
+    "sha256":  "b6b34bc6348ccbc6b37aa7df896337fc079282133f3856aee9346b65e5c50d1e"
 }

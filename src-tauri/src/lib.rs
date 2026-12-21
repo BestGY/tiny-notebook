@@ -33,6 +33,8 @@ struct AppState {
     keyfile_path: PathBuf,
     /// 解锁期间持有的原始密钥文件字节（锁定即清零）
     keyfile: Option<Vec<u8>>,
+    /// 会话级派生密钥缓存（解锁派生一次，保存复用；锁定即清零）
+    vault_key: Option<crypto::VaultKey>,
     /// 解锁后暂存主密码（用于自动保存），锁定/退出时 zeroize
     master_password: Option<String>,
     /// 当前解密后的明文内容
@@ -91,6 +93,7 @@ impl AppState {
             contacts_path,
             keyfile_path,
             keyfile: None,
+            vault_key: None,
             identity: None,
             master_password: None,
             content: None,
@@ -99,6 +102,7 @@ impl AppState {
 
     fn lock(&mut self) {
         self.identity = None;
+        self.vault_key = None;
         if let Some(ref mut k) = self.keyfile {
             k.zeroize();
         }
@@ -183,11 +187,12 @@ fn unlock(
         Err(e) => return Err(e),
     };
 
-    // 尝试解密
-    match crypto::decrypt_file(&s.vault_path, &password, kf.as_deref()) {
-        Ok(plaintext) => {
+    // 尝试解密（成功即缓存会话密钥，后续保存免重复派生）
+    match crypto::decrypt_file_take_key(&s.vault_path, &password, kf.as_deref()) {
+        Ok((plaintext, vk)) => {
             auth_mgr.reset();
             s.keyfile = kf;
+            s.vault_key = Some(vk);
 
             // 自动备份：每次解锁时保存上一份快照到 AppData（覆盖式）
             let _ = std::fs::copy(&s.vault_path, &s.backup_path);
@@ -231,7 +236,11 @@ fn save_content(
         }
     }
 
-    crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content)?;
+    if let Some(vk) = &s.vault_key {
+        crypto::encrypt_and_save_with_key(&s.vault_path, vk, &content)?;
+    } else {
+        crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content)?;
+    }
     s.content = Some(content);
     Ok("saved".into())
 }
@@ -565,6 +574,10 @@ fn change_master_password(
     // 用新密码重新加密当前内容（新 salt + 新 nonce 在 encrypt_and_save 内生成）
     let content = s.content.clone().ok_or("未解锁，无法修改密码")?;
     crypto::encrypt_and_save(&s.vault_path, &new_password, s.keyfile.as_deref(), &content)?;
+    // 重新缓存会话密钥（新密码+新salt），后续保存继续免派生
+    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &new_password, s.keyfile.as_deref()) {
+        s.vault_key = Some(vk);
+    }
 
     // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
@@ -1123,9 +1136,21 @@ fn flush_on_exit(state: &Mutex<AppState>) {
         return;
     };
     // 直接重写 vault（内容可能比磁盘新）
-    let _ = crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content);
+    if let Some(vk) = &s.vault_key {
+        let _ = crypto::encrypt_and_save_with_key(&s.vault_path, vk, &content);
+    } else {
+        let _ = crypto::encrypt_and_save(&s.vault_path, &pw, s.keyfile.as_deref(), &content);
+    }
     let mut pw = pw;
     pw.zeroize();
+}
+
+/// 前端初始化完成 → 立即显示窗口（配合 visible:false 消除启动白屏）
+#[tauri::command]
+fn app_ready(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+    }
 }
 
 // ── 二因子密钥文件命令 ────────────────────────────────
@@ -1152,6 +1177,9 @@ fn keyfile_enable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     write_keyfile(&s.keyfile_path, &raw)?;
     let content = s.content.clone().ok_or("未解锁，无法操作")?;
     crypto::encrypt_and_save(&s.vault_path, &pw, Some(&raw), &content)?;
+    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &pw, Some(&raw)) {
+        s.vault_key = Some(vk);
+    }
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
     if let Some(ref id) = s.identity {
         share::save_identity(&s.share_path, &pw, Some(&raw), id)?;
@@ -1170,6 +1198,9 @@ fn keyfile_disable(state: State<'_, Mutex<AppState>>) -> Result<String, String> 
     }
     let content = s.content.clone().ok_or("未解锁，无法操作")?;
     crypto::encrypt_and_save(&s.vault_path, &pw, None, &content)?;
+    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &pw, None) {
+        s.vault_key = Some(vk);
+    }
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
     if let Some(ref id) = s.identity {
         share::save_identity(&s.share_path, &pw, None, id)?;
@@ -1421,6 +1452,7 @@ pub fn run() {
             share_decrypt,
             share_reset,
             keyfile_status,
+            app_ready,
             keyfile_enable,
             keyfile_disable,
             install_update,

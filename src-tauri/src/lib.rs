@@ -7,6 +7,8 @@ mod share;
 
 use auth::AuthManager;
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
 use zeroize::Zeroize;
@@ -841,7 +843,13 @@ fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<Remot
     if url.is_empty() {
         return Ok(None);
     }
-    let out = std::process::Command::new("curl")
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：GUI 进程 spawn 控制台程序会闪黑窗
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new("curl");
+    let out = cmd
         .args(["-sL", "--fail", "--max-time", "12", &url])
         .output()
         .map_err(|e| e.to_string())?;
@@ -882,7 +890,13 @@ fn download_and_install(
         .join("update-download.exe");
     let _ = std::fs::remove_file(&tmp);
 
-    let status = std::process::Command::new("curl")
+    #[cfg(windows)]
+    let mut dcmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    dcmd.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let mut dcmd = std::process::Command::new("curl");
+    let status = dcmd
         .args(["-sL", "--fail", "--max-time", "300", "-o", &tmp.display().to_string(), &url])
         .status()
         .map_err(|e| format!("下载失败: {e}"))?;
@@ -1268,7 +1282,6 @@ fn install_update(app: tauri::AppHandle, package_path: String) -> Result<String,
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         if package_path.contains('\'') || package_path.contains('"') {
             return Err("安装包路径包含非法字符".into());
         }

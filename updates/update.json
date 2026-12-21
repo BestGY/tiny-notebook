@@ -1,0 +1,7 @@
+{
+    "notes":  "安全强化版：Argon2参数升级(离线爆破x6成本)+弱口令硬拦截+DPAPI二因子密钥文件(设置-安全一键启用)；修复启动黑屏/设置不持久化/弹窗层级/闪黑窗；多标签页、以密文分享、一键更新。建议所有旧版升级。",
+    "released":  "2026-12-21 10:17",
+    "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
+    "version":  "1.4.3",
+    "sha256":  "5404bf65d445f77f0337df4be09a7912f872f54c6dc51c05fea56dcb7b8cfe39"
+}

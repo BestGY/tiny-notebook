@@ -62,6 +62,105 @@ fn derive_key(
     Ok(key)
 }
 
+/// 会话级密钥缓存：解锁时派生一次，保存复用（同 salt 同参数 + 每次新随机 nonce）。
+/// 这是 KeePass 等的标准做法——KDF 防的是离线爆破，与会话内保存频率无关。
+/// nonce 绝不复用是 AES-GCM 的硬要求，本结构每次加密都新生成。
+pub struct VaultKey {
+    key: [u8; 32],
+    salt: Vec<u8>,
+    params: (u32, u32, u32),
+}
+
+impl Drop for VaultKey {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        secure_mem::munlock_array(&self.key);
+    }
+}
+
+/// 解密并返回会话密钥（供后续保存复用）
+pub fn decrypt_file_take_key(
+    path: &Path,
+    password: &str,
+    keyfile: Option<&[u8]>,
+) -> Result<(String, VaultKey), String> {
+    let data = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
+    if data.len() < 10 || (&data[0..6] != MAGIC && &data[0..6] != MAGIC_LEGACY) {
+        return Err("非小小记录本文件".into());
+    }
+    let version = u16::from_le_bytes([data[6], data[7]]);
+    if version != VERSION {
+        return Err(format!("不支持的文件版本: {version}"));
+    }
+    let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
+    if data.len() < 10 + salt_len + 2 {
+        return Err("文件格式无效".into());
+    }
+    let salt = data[10..10 + salt_len].to_vec();
+    let params_len = u16::from_le_bytes([data[10 + salt_len], data[11 + salt_len]]) as usize;
+    let header_len = 12 + salt_len + params_len;
+    if data.len() < header_len + NONCE_SIZE + 16 {
+        return Err("文件内容不完整".into());
+    }
+    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
+    let rest = &data[header_len..];
+    let nonce_bytes = &rest[..NONCE_SIZE];
+    let ciphertext = &rest[NONCE_SIZE..];
+
+    let mut key = derive_key(password, &salt, keyfile, m, t, p)?;
+    secure_mem::mlock_array(&key);
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let result = cipher.decrypt(nonce, ciphertext);
+    match result {
+        Ok(plaintext) => {
+            let text = String::from_utf8(plaintext).map_err(|e| format!("内容解码失败: {e}"))?;
+            Ok((text, VaultKey { key, salt, params: (m, t, p) }))
+        }
+        Err(_) => {
+            key.zeroize();
+            secure_mem::munlock_array(&key);
+            Err("无法解锁（主密码错误或文件已损坏/被篡改）".into())
+        }
+    }
+}
+
+/// 用缓存密钥加密保存（新随机 nonce，同 salt/参数）
+pub fn encrypt_and_save_with_key(path: &Path, vk: &VaultKey, plaintext: &str) -> Result<(), String> {
+    let mut nonce_bytes = [0u8; NONCE_SIZE];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&vk.key));
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext.as_bytes())
+        .map_err(|e| format!("加密失败: {e}"))?;
+
+    let params_json = serde_json::json!({"m": vk.params.0, "t": vk.params.1, "p": vk.params.2});
+    let params_bytes = params_json.to_string().into_bytes();
+
+    let mut data = Vec::new();
+    data.extend_from_slice(MAGIC);
+    data.extend_from_slice(&VERSION.to_le_bytes());
+    data.extend_from_slice(&(vk.salt.len() as u16).to_le_bytes());
+    data.extend_from_slice(&vk.salt);
+    data.extend_from_slice(&(params_bytes.len() as u16).to_le_bytes());
+    data.extend_from_slice(&params_bytes);
+    data.extend_from_slice(&nonce_bytes);
+    data.extend_from_slice(&ciphertext);
+
+    // 原子替换（与 encrypt_and_save 同款）
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &data).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换文件失败: {e}"))?;
+
+    Ok(())
+}
+
 /// 加密并原子保存（写临时文件 → 替换）
 pub fn encrypt_and_save(
     path: &Path,

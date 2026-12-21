@@ -1752,3 +1752,4 @@ $('btn-dec-append').addEventListener('click', () => {
 
 // ── 启动 ──────────────────────────────────────────────
 init();
+invoke('app_ready').catch(() => {});

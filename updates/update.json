@@ -1,7 +1,7 @@
 {
-    "notes":  "标题栏显示版本号(v1.4.8)，与安装包版本一致，一眼确认当前运行版本。",
-    "released":  "2026-12-21 13:03",
+    "notes":  "标题栏改版：版本号与最后修改时间移至第二行并列显示，版本号为强调色。",
+    "released":  "2026-12-21 13:09",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.4.8",
-    "sha256":  "c723ea777166cda0cc455c59a7895b318d9fd1263373eaaaa91a826f414d813f"
+    "version":  "1.4.9",
+    "sha256":  "22268935a5ea7adba0350ab5334dcbf1bfb0a6a9a15cb650897d726c475c3e30"
 }

@@ -739,7 +739,8 @@ fn share_encrypt(
         .and_then(|l| l.iter().find(|c| c["key_id"] == serde_json::json!(recipient_key_id)))
         .ok_or("联系人不存在，请重新添加")?;
     let pubkey = c["pubkey"].as_str().ok_or("联系人数据损坏")?;
-    share::encrypt(pubkey, &text, &note, hybrid)
+    let fp = s.identity.as_ref().map(|i| i.fingerprint.clone()).unwrap_or_default();
+    share::encrypt_with_sender(pubkey, &text, &note, hybrid, &fp)
 }
 
 /// 解密信封（用本地身份）
@@ -750,7 +751,24 @@ fn share_decrypt(
 ) -> Result<share::DecryptResult, String> {
     let s = state.lock().unwrap();
     let id = s.identity.as_ref().ok_or("尚未初始化分享身份，请先在设置中创建")?;
-    share::decrypt(id, &envelope)
+    let mut r = share::decrypt(id, &envelope)?;
+    // 指纹对照联系人表 → 显示名字
+    if !r.sender.is_empty() {
+        if r.sender == id.fingerprint {
+            r.sender = format!("自己（{}）", r.sender);
+        } else {
+            let contacts = load_contacts(&s.contacts_path);
+            let name = contacts.as_array().and_then(|arr| {
+                arr.iter().find(|c| c["fingerprint"].as_str() == Some(r.sender.as_str()))
+                    .and_then(|c| c["name"].as_str().map(|n| n.to_string()))
+            });
+            r.sender = match name {
+                Some(n) => format!("{}（{}）", n, r.sender),
+                None => r.sender,
+            };
+        }
+    }
+    Ok(r)
 }
 
 /// 重置分享身份（作废旧私钥，旧密文将无法解密）

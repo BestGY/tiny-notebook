@@ -1560,7 +1560,7 @@ function renderShareModal() {
     cBox.innerHTML = '<div style="font-size:12px; color:var(--fg-muted);">联系人：暂无（在下方添加）</div>';
     return;
   }
-  cBox.innerHTML = '<div style="font-size:12px; color:var(--fg-dim); margin-bottom:6px;">联系人</div>' + list.map(c => `
+  cBox.innerHTML = `<div style="font-size:12px; color:var(--fg-dim); margin-bottom:6px;">联系人（${list.length}）<span style="margin-left:8px; color:var(--fg-muted);">可继续粘贴其他朋友的公钥添加</span></div>` + list.map(c => `
     <div style="display:flex; align-items:center; gap:8px; border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin-bottom:6px;">
       <span style="font-size:13px; flex:1;">${c.name.replace(/</g,'&lt;')}</span>
       <span style="font-size:10px; font-family:var(--mono); color:var(--fg-muted);">${c.fingerprint}</span>
@@ -1715,7 +1715,8 @@ $('btn-dec-go').addEventListener('click', async () => {
   try {
     const r = await invoke('share_decrypt', { envelope: env });
     lastDecrypted = r.text;
-    $('dec-meta').innerHTML = `备注：<b>${(r.note || '无').replace(/</g, '&lt;')}</b>　模式：${r.mode}　${new Date().toLocaleString()}`;
+    const fromHtml = r.sender ? `来自：<b>${r.sender.replace(/</g,'&lt;')}</b>　` : '';
+    $('dec-meta').innerHTML = `${fromHtml}备注：<b>${(r.note || '无').replace(/</g, '&lt;')}</b>　模式：${r.mode}　${new Date().toLocaleString()}`;
     $('dec-result').value = r.text;
     $('dec-stage1').style.display = 'none';
     $('dec-stage2').style.display = '';

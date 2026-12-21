@@ -168,10 +168,17 @@ pub struct DecryptResult {
     pub note: String,
     pub mode: String,
     pub from_me: bool,
+    /// 发送者指纹（旧密文无此字段时为空串）
+    pub sender: String,
 }
 
 /// 用接收方公钥加密。hybrid=true → TNS1（抗量子），false → TNS0（短）
 pub fn encrypt(recipient_pubkey: &str, text: &str, note: &str, hybrid: bool) -> Result<String, String> {
+    encrypt_with_sender(recipient_pubkey, text, note, hybrid, "")
+}
+
+/// sender_fp：发送者身份指纹，写入密文 payload，接收端可显示"来自"
+pub fn encrypt_with_sender(recipient_pubkey: &str, text: &str, note: &str, hybrid: bool, sender_fp: &str) -> Result<String, String> {
     let (x_pub, ek_bytes, key_id) = parse_pubkey(recipient_pubkey)?;
 
     // X25519 临时密钥封装
@@ -197,7 +204,7 @@ pub fn encrypt(recipient_pubkey: &str, text: &str, note: &str, hybrid: bool) -> 
     let mut key = hkdf_sha256(HKDF_SALT, &combined, info);
     combined.zeroize();
 
-    let payload = serde_json::json!({ "t": text, "n": note }).to_string();
+    let payload = serde_json::json!({ "t": text, "n": note, "f": sender_fp }).to_string();
     let mut nonce = [0u8; 12];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
@@ -293,6 +300,7 @@ pub fn decrypt(identity: &ShareIdentity, envelope: &str) -> Result<DecryptResult
         note: payload["n"].as_str().unwrap_or("").to_string(),
         mode: if hybrid { "抗量子混合" } else { "标准" }.into(),
         from_me: false,
+        sender: payload["f"].as_str().unwrap_or("").to_string(),
     })
 }
 

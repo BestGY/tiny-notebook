@@ -362,6 +362,7 @@
   <div id="dec-modal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,.6); align-items:center; justify-content:center;">
     <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; padding:24px; width:520px; max-height:82vh; overflow-y:auto; box-shadow:0 16px 48px rgba(0,0,0,.4);">
       <h3 style="margin:0 0 12px; font-size:15px; font-weight:600; color:var(--fg);">解密收到的密文</h3>
+      <p style="margin:0 0 10px; font-size:12px; color:var(--fg-muted); line-height:1.5;">密文只对<b>你的私钥</b>生效，直接粘贴即可解密，无需选择联系人。</p>
       <div id="dec-stage1">
         <textarea id="dec-input" class="form-input" placeholder="粘贴 TNS0:/TNS1: 开头的密文" spellcheck="false" style="height:120px; font-size:11px; font-family:var(--mono); resize:vertical;"></textarea>
         <div id="dec-modal-msg" class="msg" style="margin:10px 0;"></div>

@@ -226,9 +226,14 @@
         </span>
       </div>
 
-      <div class="set-row"><span class="set-label">更新</span>
-        <span class="set-ctrl">
-          <span class="status-hint" id="btn-check-update" style="cursor:pointer; text-decoration: underline dotted; color:var(--fg-muted);" title="检测安装目录/updates 目录中的新版本安装包">检查更新</span>
+      <div class="set-row" style="align-items:flex-start;"><span class="set-label">更新</span>
+        <span class="set-ctrl" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <span><span class="status-hint" id="btn-check-update" style="cursor:pointer; text-decoration: underline dotted; color:var(--fg-muted);" title="检测本地目录与远程更新源">检查更新</span></span>
+          <input id="update-url-input" class="form-input" type="text" placeholder="更新源 update.json 地址（https://…，留空=不联网检查）" autocomplete="off" spellcheck="false" style="height:30px; font-size:11px;">
+          <span style="display:flex; gap:8px; align-items:center;">
+            <button class="btn btn-ghost" id="btn-save-update-url" style="height:26px; font-size:11px;">保存地址</button>
+            <span id="update-url-hint" style="font-size:11px; color:var(--fg-muted);"></span>
+          </span>
         </span>
       </div>
 
@@ -272,7 +277,8 @@
   <div id="update-modal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,.6); align-items:center; justify-content:center;">
     <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; padding:28px 24px; width:360px; box-shadow:0 16px 48px rgba(0,0,0,.4);">
       <h3 style="margin:0 0 6px; font-size:15px; font-weight:600; color:var(--fg);">发现新版本 <span id="update-version" style="color:var(--primary);"></span></h3>
-      <p id="update-desc" style="margin:0 0 18px; font-size:12px; color:var(--fg-muted); line-height:1.6;">新版本安装包已就位。点击"立即更新"将自动关闭本程序、静默完成覆盖安装，数据不受影响；安装后从桌面图标重新打开即可。</p>
+      <p id="update-desc" style="margin:0 0 10px; font-size:12px; color:var(--fg-muted); line-height:1.6;">点击"立即更新"将自动关闭本程序、完成覆盖安装，数据不受影响；安装后从桌面图标重新打开即可。</p>
+      <div id="update-notes" style="display:none; font-size:12px; color:var(--fg-dim); background:var(--bg-input); border-radius:8px; padding:8px 10px; margin-bottom:12px; line-height:1.6; white-space:pre-wrap;"></div>
       <div id="update-msg" class="msg" style="margin-bottom:12px;"></div>
       <div style="display:flex; gap:10px;">
         <button class="btn btn-ghost" id="btn-update-later" style="flex:1;">以后再说</button>

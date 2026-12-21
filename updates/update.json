@@ -1,7 +1,7 @@
 {
-    "notes":  "标题栏改版：版本号与最后修改时间移至第二行并列显示，版本号为强调色。",
-    "released":  "2026-12-21 13:09",
+    "notes":  "标题栏精简：去重复应用名，右侧按钮统一紧凑规格，视觉对齐。",
+    "released":  "2026-12-21 13:14",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.4.9",
-    "sha256":  "22268935a5ea7adba0350ab5334dcbf1bfb0a6a9a15cb650897d726c475c3e30"
+    "version":  "1.5.0",
+    "sha256":  "996bea24cdbe50e06447c70c5d68948076b45844fd4bfb70ab3ebc4279cf775b"
 }

@@ -892,6 +892,7 @@ fn download_and_install(
         .join("update-download.exe");
     let _ = std::fs::remove_file(&tmp);
 
+    let _ = app.emit("update-progress", "downloading");
     #[cfg(windows)]
     let mut dcmd = std::process::Command::new("curl");
     #[cfg(windows)]
@@ -907,6 +908,7 @@ fn download_and_install(
         return Err("下载失败，请检查网络".into());
     }
 
+    let _ = app.emit("update-progress", "verifying");
     let bytes = std::fs::read(&tmp).map_err(|e| format!("读取下载文件失败: {e}"))?;
     let got = format!("{:x}", Sha256::digest(&bytes));
     drop(bytes);
@@ -915,6 +917,7 @@ fn download_and_install(
         return Err("校验失败：下载包与官方清单不符，已删除".into());
     }
 
+    let _ = app.emit("update-progress", "installing");
     install_update(app, tmp.display().to_string())
 }
 

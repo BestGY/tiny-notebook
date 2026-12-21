@@ -694,6 +694,9 @@ fn share_add_contact(
     let s = state.lock().unwrap();
     let mut contacts = load_contacts(&s.contacts_path);
     let list = contacts.as_array_mut().ok_or("联系人文件损坏")?;
+    // 同一公钥=同一身份：命中旧条目时提示"更新"而非静默替换
+    let old_name = list.iter().find(|c| c["key_id"] == serde_json::json!(key_id_b64))
+        .and_then(|c| c["name"].as_str().map(|n| n.to_string()));
     list.retain(|c| c["key_id"] != serde_json::json!(key_id_b64));
     list.push(serde_json::json!({
         "name": name,
@@ -704,7 +707,11 @@ fn share_add_contact(
         "added": chrono_now(),
     }));
     save_contacts(&s.contacts_path, &contacts)?;
-    Ok(format!("已添加联系人 {}（指纹 {}）", name, fp))
+    Ok(match old_name {
+        Some(ref n) if n != &name => format!("该公钥已是联系人「{}」，已更名为「{}」（同一公钥=同一身份，不会重复添加）", n, name),
+        Some(_) => format!("联系人「{}」已更新（同一公钥）", name),
+        None => format!("已添加联系人 {}（指纹 {}）", name, fp),
+    })
 }
 
 /// 删除联系人

@@ -1,4 +1,4 @@
-# 发布更新包到 gitee updates/ 目录（cargo tauri build 之后运行）
+﻿# 发布更新包到 gitee updates/ 目录（cargo tauri build 之后运行）
 # 用法: powershell -ExecutionPolicy Bypass -File scripts\publish_update.ps1 -Notes "本次更新说明"
 param([string]$Notes = "")
 $ErrorActionPreference = "Stop"

@@ -1,7 +1,7 @@
 {
-    "notes":  "标题栏精简为一行：图标+版本+最后修改并排。",
-    "released":  "2026-12-21 13:34",
+    "notes":  "换新图标：日记本+锁扣（标题栏/窗口/任务栏/桌面全套）。",
+    "released":  "2026-12-21 13:40",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.2",
-    "sha256":  "b6b34bc6348ccbc6b37aa7df896337fc079282133f3856aee9346b65e5c50d1e"
+    "version":  "1.5.3",
+    "sha256":  "eb7f12f6cb9678da1e8af8ffeeea4638800a47d00c85a06e3d4479dc0d511b12"
 }

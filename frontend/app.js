@@ -258,7 +258,11 @@ async function init() {
     // 获取路径信息
     const info = await invoke('get_app_info');
     const tv = $('title-version');
-    if (tv && info.version) tv.textContent = 'v' + info.version;
+    if (tv && info.version) {
+      tv.textContent = 'v' + info.version;
+      const sep = $('title-ver-sep');
+      if (sep) sep.style.display = '';
+    }
     $('portable-badge').style.display = '';
     $('portable-badge').textContent = '数据';
     $('portable-badge').title = '密码库: ' + info.vault_path + '\n备份: ' + info.backup_path;

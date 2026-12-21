@@ -285,6 +285,7 @@ fn get_app_info(state: State<'_, Mutex<AppState>>) -> AppInfo {
     AppInfo {
         vault_path: s.vault_path.display().to_string(),
         backup_path: s.backup_path.display().to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }
 
@@ -292,6 +293,7 @@ fn get_app_info(state: State<'_, Mutex<AppState>>) -> AppInfo {
 struct AppInfo {
     vault_path: String,
     backup_path: String,
+    version: String,
 }
 
 /// 是否存在备份文件

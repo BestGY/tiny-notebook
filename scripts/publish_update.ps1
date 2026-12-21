@@ -18,9 +18,10 @@ $manifest = @{ version = $ver
 
 New-Item -ItemType Directory -Force "$root\updates" | Out-Null
 Copy-Item $setup.FullName "$root\updates\latest-setup.exe" -Force
+Copy-Item $setup.FullName "$root\updates\小小记录本-最新版-setup.exe" -Force
 [System.IO.File]::WriteAllText("$root\updates\update.json", $manifest, (New-Object System.Text.UTF8Encoding $false))
 
-git -C $root add updates/update.json updates/latest-setup.exe
+git -C $root add updates/update.json updates/latest-setup.exe "updates/小小记录本-最新版-setup.exe"
 git -C $root commit -m "发布更新 v$ver"
 git -C $root push origin master
 Write-Host "已发布 v$ver  sha256=$hash"

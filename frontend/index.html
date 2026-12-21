@@ -48,6 +48,11 @@
         <span>我已了解需自行安全备份此文件，遗忘主密码数据不可恢复</span>
       </label>
 
+
+      <label data-component="checkbox-row">
+        <input type="checkbox" id="setup-relaxed">
+        <span>允许简单密码（纯数字等，仅要求≥8位。注意：简单密码被拷走文件后可暴力破解）</span>
+      </label>
       <div class="msg" id="setup-msg"></div>
 
       <button class="btn btn-primary btn-full" id="btn-setup">创建小小记录本</button>
@@ -268,6 +273,11 @@
       <div class="form-group" style="margin-bottom:16px;">
         <input id="changepw-confirm" class="form-input" type="password" placeholder="确认新主密码" autocomplete="off" spellcheck="false" style="height:40px;">
       </div>
+
+        <label data-component="checkbox-row">
+        <input type="checkbox" id="changepw-relaxed">
+        <span>允许简单密码（纯数字等，仅要求≥8位。注意：简单密码被拷走文件后可暴力破解）</span>
+        </label>
       <div id="changepw-msg" class="msg" style="margin-bottom:12px;"></div>
       <div style="display:flex; gap:10px;">
         <button class="btn btn-ghost" id="btn-changepw-cancel" style="flex:1;">取消</button>
@@ -374,7 +384,7 @@
 
   <!-- In-app Confirm/Prompt Dialog (替代原生 confirm/prompt 的 tauri.localhost 标题) -->
   <div id="tn-dialog" style="display:none; position:fixed; inset:0; z-index:10001; background:rgba(0,0,0,.6); align-items:center; justify-content:center;">
-    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; padding:22px 24px; width:340px; box-shadow:0 16px 48px rgba(0,0,0,.4);">
+    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:12px; padding:24px 24px; width:360px; box-shadow:0 16px 48px rgba(0,0,0,.4);">
       <div id="tn-dialog-msg" style="font-size:13px; color:var(--fg); line-height:1.6; margin-bottom:14px; white-space:pre-wrap;"></div>
       <div id="tn-dialog-input-wrap" style="display:none; margin-bottom:14px;">
         <input id="tn-dialog-input" class="form-input" type="text" autocomplete="off" maxlength="20" style="height:36px;">

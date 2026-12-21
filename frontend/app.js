@@ -330,7 +330,9 @@ async function doSetup() {
   setMsg(setupMsg, '正在创建小小记录本（Argon2id 密钥派生中）...', 'success');
 
   try {
-    await invoke('create_vault', { password: pw });
+    const relaxed1 = $('setup-relaxed') ? $('setup-relaxed').checked : false;
+    await invoke('create_vault', { password: pw, relaxed: relaxed1 });
+    if (relaxed1) toast('已用简单密码：文件被拷走时可被暴力破解，重要数据建议改用强密码', 'warn', 6000);
     docs = parseDocs('');
     editorText.value = '';
     state.text = state.savedText = '';
@@ -1135,7 +1137,9 @@ $('btn-changepw-confirm').addEventListener('click', async () => {
   try {
     // 先把编辑器最新内容同步到后端，再改密（改密基于后端 content 重加密）
     if (state.dirty) await doSave();
-    await invoke('change_master_password', { oldPassword: oldPw, newPassword: newPw });
+    const relaxed2 = $('changepw-relaxed') ? $('changepw-relaxed').checked : false;
+    await invoke('change_master_password', { oldPassword: oldPw, newPassword: newPw, relaxed: relaxed2 });
+    if (relaxed2) toast('新密码为简单模式：离机爆破防护较弱，重要数据建议改用强密码', 'warn', 6000);
     changepwOld.value = ''; changepwNew.value = ''; changepwConfirm.value = '';
     hideChangePwModal();
     toast('主密码已修改', 'success');

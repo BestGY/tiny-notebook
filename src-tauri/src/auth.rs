@@ -83,13 +83,18 @@ impl AuthManager {
         self.save();
     }
 
-    pub fn check_strength(password: &str) -> Result<(), String> {
+    /// relaxed=true 为简单模式：仅校验长度（允许纯数字 PIN 场景）；
+    /// 默认严格模式：黑名单 + 非纯数字 + 非重复/连续序列
+    pub fn check_strength(password: &str, relaxed: bool) -> Result<(), String> {
         if password.len() < MIN_PASSWORD_LENGTH {
             return Err(format!(
                 "主密码至少 {} 位，当前 {} 位",
                 MIN_PASSWORD_LENGTH,
                 password.len()
             ));
+        }
+        if relaxed {
+            return Ok(());
         }
         // 弱口令硬拦截：离线爆破不受"5 次锁定"保护，常见口令必须拒绝
         if is_common(password) {
@@ -149,21 +154,29 @@ mod tests {
 
     #[test]
     fn test_password_strength_min_length() {
-        assert!(AuthManager::check_strength("short").is_err());
-        assert!(AuthManager::check_strength("1234567").is_err());
-        assert!(AuthManager::check_strength("a_very_long_secure_password").is_ok());
+        assert!(AuthManager::check_strength("short", false).is_err());
+        assert!(AuthManager::check_strength("1234567", false).is_err());
+        assert!(AuthManager::check_strength("a_very_long_secure_password", false).is_ok());
+    }
+
+    #[test]
+    fn test_password_strength_relaxed() {
+        // 简单模式：纯数字/重复都放行，但长度仍要够
+        assert!(AuthManager::check_strength("20261221", true).is_ok());
+        assert!(AuthManager::check_strength("88888888", true).is_ok());
+        assert!(AuthManager::check_strength("1234567", true).is_err());  // 长度不足仍拦
     }
 
     #[test]
     fn test_password_strength_blacklist() {
-        assert!(AuthManager::check_strength("12345678").is_err());   // 常见+纯数字
-        assert!(AuthManager::check_strength("password").is_err());
-        assert!(AuthManager::check_strength("PASSWORD1").is_err());  // 大小写不敏感
-        assert!(AuthManager::check_strength("88888888").is_err());   // 重复
-        assert!(AuthManager::check_strength("abcdefgh").is_err());   // 连续
-        assert!(AuthManager::check_strength("87654321").is_err());   // 倒连续
-        assert!(AuthManager::check_strength("kx9#Tv2!Lm").is_ok());
-        assert!(AuthManager::check_strength("woAIde5-Crm2026").is_ok());
+        assert!(AuthManager::check_strength("12345678", false).is_err());   // 常见+纯数字
+        assert!(AuthManager::check_strength("password", false).is_err());
+        assert!(AuthManager::check_strength("PASSWORD1", false).is_err());  // 大小写不敏感
+        assert!(AuthManager::check_strength("88888888", false).is_err());   // 重复
+        assert!(AuthManager::check_strength("abcdefgh", false).is_err());   // 连续
+        assert!(AuthManager::check_strength("87654321", false).is_err());   // 倒连续
+        assert!(AuthManager::check_strength("kx9#Tv2!Lm", false).is_ok());
+        assert!(AuthManager::check_strength("woAIde5-Crm2026", false).is_ok());
     }
 
     #[test]

@@ -142,10 +142,11 @@ fn get_vault_path(state: State<'_, Mutex<AppState>>) -> String {
 #[tauri::command]
 fn create_vault(
     password: String,
+    relaxed: Option<bool>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
     // 密码强度校验
-    auth::AuthManager::check_strength(&password)?;
+    auth::AuthManager::check_strength(&password, relaxed.unwrap_or(false))?;
 
     let mut s = state.lock().unwrap();
     crypto::create_empty_vault(&s.vault_path, &password, None)?;
@@ -273,7 +274,7 @@ fn get_throttle_status(state: State<'_, Mutex<AppState>>) -> ThrottleStatus {
 /// 校验密码强度（设置页实时反馈）
 #[tauri::command]
 fn check_password_strength(password: String) -> Result<String, String> {
-    auth::AuthManager::check_strength(&password)?;
+    auth::AuthManager::check_strength(&password, false)?;
     Ok("ok".into())
 }
 
@@ -541,9 +542,10 @@ fn restore_preimport_backup(state: State<'_, Mutex<AppState>>) -> Result<String,
 fn change_master_password(
     old_password: String,
     new_password: String,
+    relaxed: Option<bool>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
-    auth::AuthManager::check_strength(&new_password)?;
+    auth::AuthManager::check_strength(&new_password, relaxed.unwrap_or(false))?;
 
     let mut s = state.lock().unwrap();
     let same = s

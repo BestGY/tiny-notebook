@@ -1196,7 +1196,7 @@ async function checkUpdate({ force = false } = {}) {
     const info = await invoke('check_local_update');
     if (info) { showUpdateModal('local', info.version, '', info.path); return; }
     const remote = await invoke('check_remote_update');
-    if (remote) { showUpdateModal('remote', remote.version, remote.notes, null); }
+    if (remote) { updateRemote = remote; showUpdateModal('remote', remote.version, remote.notes, null); }
   } catch (e) { /* 无更新或检测失败：静默 */ }
 }
 
@@ -1254,18 +1254,33 @@ updateModal.addEventListener('click', e => {
   if (e.target === updateModal) updateModal.style.display = 'none';
 });
 
+// 更新进度事件：downloading/verifying/installing
+window.__TAURI__.event.listen('update-progress', ev => {
+  const map = {
+    downloading: '正在下载新版本（约 5 MB，请稍候）…',
+    verifying: '下载完成，正在校验 sha256…',
+    installing: '校验通过，正在启动静默安装，程序即将退出…'
+  };
+  const txt = map[ev.payload];
+  if (!txt) return;
+  setMsg($('update-msg'), txt, 'success');
+  const btn = $('btn-update-now');
+  if (ev.payload === 'downloading') btn.textContent = '下载中…';
+  else if (ev.payload === 'verifying') btn.textContent = '校验中…';
+  else btn.textContent = '启动安装…';
+});
+
 $('btn-update-now').addEventListener('click', async () => {
   const btn = $('btn-update-now');
   btn.disabled = true;
 
   if (updateSource === 'remote') {
     // 应用内下载 → sha256 校验 → 静默安装
-    if (!updateRemote) { btn.disabled = false; return; }
-    btn.textContent = '下载中（约5MB，请稍候）...';
-    setMsg($('update-msg'), '正在下载并校验新版本…', 'success');
+    if (!updateRemote) { btn.disabled = false; setMsg($('update-msg'), '更新信息已失效，请关闭后重新检查更新', 'error'); return; }
+    btn.textContent = '下载中…';
+    setMsg($('update-msg'), '正在下载新版本（约 5 MB，视网络约 10~60 秒）…', 'success');
     try {
-      const info = await invoke('check_remote_update');
-      if (!info) throw '更新源已无新版本，请重新检查';
+      const info = updateRemote;
       const msg = await invoke('download_and_install', { url: info.url, sha256: info.sha256 });
       setMsg($('update-msg'), msg, 'success');
       try { await doLock(false); } catch (e) {}

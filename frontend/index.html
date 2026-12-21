@@ -227,11 +227,11 @@
       </div>
 
       <div class="set-row" style="align-items:flex-start;"><span class="set-label">更新</span>
-        <span class="set-ctrl" style="flex-direction:column; align-items:stretch; gap:6px;">
-          <span><span class="status-hint" id="btn-check-update" style="cursor:pointer; text-decoration: underline dotted; color:var(--fg-muted);" title="检测本地目录与远程更新源">检查更新</span></span>
-          <input id="update-url-input" class="form-input" type="text" placeholder="更新源 update.json 地址（https://…，留空=不联网检查）" autocomplete="off" spellcheck="false" style="height:30px; font-size:11px;">
-          <span style="display:flex; gap:8px; align-items:center;">
-            <button class="btn btn-ghost" id="btn-save-update-url" style="height:26px; font-size:11px;">保存地址</button>
+        <span class="set-ctrl" style="flex-direction:column; align-items:stretch; gap:8px; flex:1;">
+          <input id="update-url-input" class="form-input" type="text" placeholder="更新源 update.json 地址（留空=不联网检查）" autocomplete="off" spellcheck="false" style="height:32px; font-size:11px; width:100%;">
+          <span style="display:flex; gap:10px; align-items:center;">
+            <button class="btn btn-ghost" id="btn-check-update" style="height:28px; font-size:12px;">检查更新</button>
+            <button class="btn btn-ghost" id="btn-save-update-url" style="height:28px; font-size:12px;">保存地址</button>
             <span id="update-url-hint" style="font-size:11px; color:var(--fg-muted);"></span>
           </span>
         </span>

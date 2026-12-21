@@ -977,31 +977,72 @@ $('btn-preimport').addEventListener('click', async () => {
 });
 
 
-// ── 本地更新检测：安装包放安装目录或 updates 目录，启动后自动提示 ──
+// ── 更新检测：本地目录 + 可选远程源（URL 留空=不联网），启动后自动提示 ──
 const updateModal = $('update-modal');
-let updatePkgPath = null;
+let updatePkgPath = null;      // 本地包
+let updateRemote = null;       // 远程 {version,url,sha256,notes}
+let updateSource = 'local';
 
 async function checkUpdate() {
   try {
     const info = await invoke('check_local_update');
-    if (info && updateModal.style.display !== 'flex') {
-      updatePkgPath = info.path;
-      $('update-version').textContent = 'v' + info.version;
-      setMsg($('update-msg'), '', '');
-      updateModal.style.display = 'flex';
-    }
+    if (info) { showUpdateModal('local', info.version, '', info.path); return; }
+    const remote = await invoke('check_remote_update');
+    if (remote) { showUpdateModal('remote', remote.version, remote.notes, null); }
   } catch (e) { /* 无更新或检测失败：静默 */ }
+}
+
+function showUpdateModal(source, version, notes, pkgPath) {
+  if (updateModal.style.display === 'flex') return;
+  updateSource = source;
+  if (source === 'local') { updatePkgPath = pkgPath; }
+  $('update-version').textContent = 'v' + version;
+  const notesEl = $('update-notes');
+  if (notes) { notesEl.textContent = '更新内容：\n' + notes; notesEl.style.display = ''; }
+  else notesEl.style.display = 'none';
+  setMsg($('update-msg'), '', '');
+  const btn = $('btn-update-now');
+  btn.disabled = false; btn.textContent = '立即更新';
+  updateModal.style.display = 'flex';
 }
 
 $('btn-check-update').addEventListener('click', async () => {
   try {
     const info = await invoke('check_local_update');
-    if (!info) { toast('没有发现新版本安装包', 'info'); return; }
-    updatePkgPath = info.path;
-    $('update-version').textContent = 'v' + info.version;
-    setMsg($('update-msg'), '', '');
-    updateModal.style.display = 'flex';
-  } catch (e) { toast('检测失败', 'warn'); }
+    if (info) {
+      updatePkgPath = info.path;
+      updateSource = 'local';
+      $('update-version').textContent = 'v' + info.version;
+      $('update-notes').style.display = 'none';
+      setMsg($('update-msg'), '', '');
+      const b = $('btn-update-now'); b.disabled = false; b.textContent = '立即更新';
+      updateModal.style.display = 'flex';
+      return;
+    }
+    const remote = await invoke('check_remote_update');
+    if (remote) {
+      updateRemote = remote;
+      showUpdateModal('remote', remote.version, remote.notes, null);
+      return;
+    }
+    toast('没有发现新版本', 'info');
+  } catch (e) { toast('检测失败：' + (typeof e === 'string' ? e : e), 'warn'); }
+});
+
+// 更新地址读写
+invoke('get_update_url').then(u => {
+  const el = $('update-url-input');
+  if (el && u) el.value = u;
+  const hint = $('update-url-hint');
+  if (hint) hint.textContent = u ? '已启用远程更新源' : '未配置（不联网检查）';
+}).catch(() => {});
+$('btn-save-update-url').addEventListener('click', async () => {
+  const u = $('update-url-input').value.trim();
+  try {
+    await invoke('set_update_url', { url: u });
+    $('update-url-hint').textContent = u ? '已保存并启用' : '已清空（不联网检查）';
+    toast('更新设置已保存', 'success');
+  } catch (e) { toast(typeof e === 'string' ? e : '保存失败', 'danger'); }
 });
 
 $('btn-update-later').addEventListener('click', () => {
@@ -1012,9 +1053,29 @@ updateModal.addEventListener('click', e => {
 });
 
 $('btn-update-now').addEventListener('click', async () => {
-  if (!updatePkgPath) return;
   const btn = $('btn-update-now');
   btn.disabled = true;
+
+  if (updateSource === 'remote') {
+    // 应用内下载 → sha256 校验 → 静默安装
+    if (!updateRemote) { btn.disabled = false; return; }
+    btn.textContent = '下载中（约5MB，请稍候）...';
+    setMsg($('update-msg'), '正在下载并校验新版本…', 'success');
+    try {
+      const info = await invoke('check_remote_update');
+      if (!info) throw '更新源已无新版本，请重新检查';
+      const msg = await invoke('download_and_install', { url: info.url, sha256: info.sha256 });
+      setMsg($('update-msg'), msg, 'success');
+      try { await doLock(false); } catch (e) {}
+    } catch (e) {
+      setMsg($('update-msg'), typeof e === 'string' ? e : '下载或安装失败', 'error');
+      btn.disabled = false;
+      btn.textContent = '立即更新';
+    }
+    return;
+  }
+
+  if (!updatePkgPath) { btn.disabled = false; return; }
   btn.textContent = '正在启动安装...';
   try {
     const msg = await invoke('install_update', { packagePath: updatePkgPath });

@@ -718,6 +718,116 @@ fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     Ok(pk)
 }
 
+// ── 远程更新源（可选联网：URL 留空 = 永不请求）──────────
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct AppSettings {
+    update_url: String,
+}
+
+fn settings_path(state: &AppState) -> PathBuf {
+    state.throttle_path.with_file_name("settings.json")
+}
+
+fn load_settings(state: &AppState) -> AppSettings {
+    std::fs::read_to_string(settings_path(state))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_update_url(state: State<'_, Mutex<AppState>>) -> String {
+    load_settings(&state.lock().unwrap()).update_url
+}
+
+#[tauri::command]
+fn set_update_url(url: String, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !url.is_empty() && !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("地址需以 https:// 开头".into());
+    }
+    let s = state.lock().unwrap();
+    let json = serde_json::to_string(&AppSettings { update_url: url })
+        .map_err(|e| e.to_string())?;
+    std::fs::write(settings_path(&s), json).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct RemoteUpdate {
+    version: String,
+    url: String,
+    sha256: String,
+    notes: String,
+}
+
+/// 用系统 curl 抓取更新清单（无新增依赖）；URL 空/拉不到/无新版 → Ok(None) 静默
+#[tauri::command]
+fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<RemoteUpdate>, String> {
+    let url = load_settings(&state.lock().unwrap()).update_url;
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let out = std::process::Command::new("curl")
+        .args(["-sL", "--fail", "--max-time", "12", &url])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "清单格式无效")?;
+    let version = v["version"].as_str().ok_or("清单缺少 version")?;
+    let parsed = extract_version(version).ok_or("清单版本号格式无效")?;
+    if parsed <= current_version() {
+        return Ok(None);
+    }
+    Ok(Some(RemoteUpdate {
+        version: version.to_string(),
+        url: v["url"].as_str().ok_or("清单缺少 url")?.to_string(),
+        sha256: v["sha256"].as_str().unwrap_or("").to_lowercase(),
+        notes: v["notes"].as_str().unwrap_or("").to_string(),
+    }))
+}
+
+/// 下载 → sha256 校验 → 静默安装（校验不过绝不执行）
+#[tauri::command]
+fn download_and_install(
+    app: tauri::AppHandle,
+    url: String,
+    sha256: String,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    if !url.starts_with("https://") {
+        return Err("下载地址必须为 https".into());
+    }
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("更新清单缺少有效 sha256，拒绝自动安装".into());
+    }
+    let tmp = dirs::data_local_dir()
+        .ok_or("无法定位临时目录")?
+        .join("PasswordNote")
+        .join("update-download.exe");
+    let _ = std::fs::remove_file(&tmp);
+
+    let status = std::process::Command::new("curl")
+        .args(["-sL", "--fail", "--max-time", "300", "-o", &tmp.display().to_string(), &url])
+        .status()
+        .map_err(|e| format!("下载失败: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("下载失败，请检查网络".into());
+    }
+
+    let bytes = std::fs::read(&tmp).map_err(|e| format!("读取下载文件失败: {e}"))?;
+    let got = format!("{:x}", Sha256::digest(&bytes));
+    drop(bytes);
+    if got != sha256.to_lowercase() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("校验失败：下载包与官方清单不符，已删除".into());
+    }
+
+    install_update(app, tmp.display().to_string())
+}
+
 // ── 防截屏 FFI ────────────────────────────────────────
 #[cfg(target_os = "windows")]
 extern "system" {

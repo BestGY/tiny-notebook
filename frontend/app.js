@@ -1188,7 +1188,10 @@ let updatePkgPath = null;      // 本地包
 let updateRemote = null;       // 远程 {version,url,sha256,notes}
 let updateSource = 'local';
 
-async function checkUpdate() {
+let _updateCheckedThisSession = false;   // 每次打开应用只自动检测一次
+async function checkUpdate({ force = false } = {}) {
+  if (_updateCheckedThisSession && !force) return;
+  _updateCheckedThisSession = true;
   try {
     const info = await invoke('check_local_update');
     if (info) { showUpdateModal('local', info.version, '', info.path); return; }
@@ -1484,7 +1487,7 @@ function renderShareModal() {
     idBox.innerHTML = `
       <div style="border:1px dashed var(--border); border-radius:8px; padding:14px; text-align:center;">
         <div style="font-size:12px; color:var(--fg-muted); margin-bottom:10px;">尚未创建分享身份。创建后你会获得一串公钥，发给朋友即可接收加密便签。</div>
-        <button class="btn btn-primary" id="btn-share-init" style="height:32px;">创建分享身份</button>
+        <button class="btn btn-primary" id="btn-share-init" style="width:100%;">创建分享身份</button>
       </div>`;
     $('btn-share-init').addEventListener('click', async () => {
       try {
@@ -1501,8 +1504,8 @@ function renderShareModal() {
         <div style="font-size:12px; color:var(--fg-dim); margin-bottom:6px;">我的公钥（指纹 <b style="color:var(--primary);font-family:var(--mono);">${shareState.fingerprint}</b>）</div>
         <div style="font-size:10px; font-family:var(--mono); color:var(--fg-muted); word-break:break-all; margin-bottom:8px;">${short}</div>
         <div style="display:flex; gap:8px;">
-          <button class="btn btn-ghost" id="btn-copy-pubkey" style="height:28px; font-size:12px; flex:1;">复制完整公钥</button>
-          <button class="btn btn-danger-ghost" id="btn-reset-identity" style="height:28px; font-size:12px;">重置身份</button>
+          <button class="btn btn-ghost" id="btn-copy-pubkey" style="flex:1;">复制完整公钥</button>
+          <button class="btn btn-danger-ghost" id="btn-reset-identity" style="flex:1;">重置身份</button>
         </div>
       </div>`;
     $('btn-copy-pubkey').addEventListener('click', async () => {
@@ -1603,6 +1606,31 @@ async function openEncryptModal() {
   $('enc-modal').style.display = 'flex';
 }
 
+// 通用复制（clipboard API 失败时退 execCommand），成功后可选 30 秒清剪贴板
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed; opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e2) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+}
+
+$('btn-enc-copy').addEventListener('click', async () => {
+  const v = $('enc-result').value;
+  if (!v) return;
+  const ok = await copyText(v);
+  toast(ok ? '密文已复制到剪贴板' : '复制失败，请手动全选复制', ok ? 'success' : 'error');
+});
+
 $('btn-enc-cancel').addEventListener('click', () => { $('enc-modal').style.display = 'none'; editorText.focus(); });
 $('btn-enc-done').addEventListener('click', () => { $('enc-modal').style.display = 'none'; editorText.focus(); });
 $('btn-enc-again').addEventListener('click', () => { $('enc-stage2').style.display = 'none'; $('enc-stage1').style.display = ''; });
@@ -1625,13 +1653,8 @@ $('btn-enc-go').addEventListener('click', async () => {
     $('enc-result').value = env;
     $('enc-stage1').style.display = 'none';
     $('enc-stage2').style.display = '';
-    try {
-      await navigator.clipboard.writeText(env);
-    } catch (e) {
-      $('enc-result').select();
-      document.execCommand('copy');
-    }
-    toast('密文已复制，可直接粘贴发送', 'success');
+    const copied = await copyText(env);
+    toast(copied ? '密文已复制，可直接粘贴发送' : '请手动全选复制密文', copied ? 'success' : 'warn');
   } catch (e) {
     setMsg($('enc-modal-msg'), typeof e === 'string' ? e : '加密失败', 'error');
   } finally {

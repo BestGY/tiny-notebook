@@ -76,10 +76,10 @@ function persistSettings(patch) {
       renderCaptureBtn();
       invoke('set_capture_protect', { enabled: captureOn }).catch(() => {});
     }
-    const DEFAULT_URL = 'https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/update.json';
     const el = $('update-url-input');
     const savedUrl = st.updateUrl !== undefined ? st.updateUrl : (st.update_url || '');
-    if (el && document.activeElement !== el) el.value = savedUrl || DEFAULT_URL;
+    // 官方源地址由后端 get_settings.default_url 单一下发（债务-3），前端不再硬编码
+    if (el && document.activeElement !== el) el.value = savedUrl || (res.default_url || '');
     const hint = $('update-url-hint');
     if (hint) hint.textContent = savedUrl ? '已启用远程更新源' : '默认官方源已填入，点保存或修改即启用';
   }).catch(() => {});
@@ -156,7 +156,7 @@ function markDirty() {
     saveStatus.className = 'saved';
     saveStatus.innerHTML = '<span>✓</span> 已保存';
   }
-  renderTabs();
+  updateTabDirty();   // 效率-2：输入路径只增量刷新脏点，不重建标签 DOM
 }
 
 // ── DOM 引用 ──────────────────────────────────────────
@@ -328,7 +328,25 @@ setupPw.addEventListener('input', () => {
     strHint.textContent = '密码强度良好';
     strHint.style.color = 'var(--success)';
   }
+  backendStrengthCheck(pw);
 });
+
+// 后端强度权威校验（债务-3）：本地条只是即时反馈，最终以后端黑名单/规则为准
+let _strengthTimer = null;
+function backendStrengthCheck(pw) {
+  clearTimeout(_strengthTimer);
+  if (!pw || pw.length < 8) return;
+  _strengthTimer = setTimeout(async () => {
+    try {
+      await invoke('check_password_strength', { password: pw });
+    } catch (e) {
+      strBar.style.width = '20%';
+      strBar.style.background = 'var(--danger)';
+      strHint.textContent = typeof e === 'string' ? e : '后端校验未通过';
+      strHint.style.color = 'var(--danger)';
+    }
+  }, 350);
+}
 
 $('btn-setup').addEventListener('click', doSetup);
 setupConfirm.addEventListener('keydown', e => { if (e.key === 'Enter') doSetup(); });
@@ -405,12 +423,18 @@ async function doUnlock() {
     // 检查是否有备份可恢复
     checkBackup();
   } catch (e) {
-    const msg = typeof e === 'string' ? e : '解锁失败';
+    let msg = typeof e === 'string' ? e : '解锁失败';
+    // 错误码契约（安全-4）：后端 LOCKED:秒|文案 → 按前缀分支，不再嗅探中文
+    let locked = false;
+    if (msg.startsWith('LOCKED:')) {
+      const bar = msg.indexOf('|');
+      locked = true;
+      msg = bar >= 0 ? msg.slice(bar + 1) : '已锁定，请稍后重试';
+    }
     setMsg(unlockMsg, msg, 'error');
     unlockPw.value = '';
     unlockPw.focus();
-    // 检查是否触发锁定
-    if (msg.includes('锁定')) {
+    if (locked) {
       startLockout();
     }
   } finally {
@@ -453,6 +477,13 @@ function startLockout() {
 
 // ── 标签栏 ────────────────────────────────────────────
 const tabBar = $('tab-bar');
+
+function updateTabDirty() {
+  if (!tabBar) return;
+  tabBar.querySelectorAll('.tab-item').forEach(el => {
+    el.classList.toggle('dirty', state.dirty && el.classList.contains('active'));
+  });
+}
 
 function renderTabs() {
   if (!tabBar) return;
@@ -578,6 +609,7 @@ async function doSave() {
       state.savedText = payload;
       saveStatus.className = 'saved';
       saveStatus.innerHTML = '<span>✓</span> 已保存';
+      updateTabDirty();
       return true;
     }
     state.savedText = payload;
@@ -586,6 +618,7 @@ async function doSave() {
     saveStatus.className = state.dirty ? 'unsaved' : 'saved';
     saveStatus.innerHTML = state.dirty ? '<span>●</span> 未保存' : '<span>✓</span> 已保存';
     updateModifiedTime();
+    updateTabDirty();
     return true;
   } catch (e) {
     saveStatus.className = 'error';
@@ -894,8 +927,13 @@ function runSearch() {
     return;
   }
 
-  const t = caseSensitive ? text : text.toLowerCase();
-  const q = caseSensitive ? query : query.toLowerCase();
+  let t = caseSensitive ? text : text.toLowerCase();
+  let q = caseSensitive ? query : query.toLowerCase();
+  // Unicode 边界修复（效率-3）：toLowerCase 可能改变码元长度（İ→i̇），
+  // 小写串索引不再对应原串 → 降级为大小写敏感，保证替换位置正确
+  if (!caseSensitive && (t.length !== text.length || q.length !== query.length)) {
+    t = text; q = query;
+  }
 
   let pos = 0;
   while (true) {

@@ -134,15 +134,8 @@ struct ThrottleStatus {
 /// 检查密码库是否已存在（首次 vs 日常）
 #[tauri::command]
 fn vault_exists(state: State<'_, Mutex<AppState>>) -> bool {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     s.vault_path.exists()
-}
-
-/// 获取密码库路径（前端显示用）
-#[tauri::command]
-fn get_vault_path(state: State<'_, Mutex<AppState>>) -> String {
-    let s = state.lock().unwrap();
-    s.vault_path.display().to_string()
 }
 
 /// 首次创建密码库
@@ -152,84 +145,97 @@ fn create_vault(
     relaxed: Option<bool>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
-    // 密码强度校验
     auth::AuthManager::check_strength(&password, relaxed.unwrap_or(false))?;
-
-    let mut s = state.lock().unwrap();
-    // 防竞态/异常调用清空已有库（审查 P0-3）：库已存在则拒绝
-    if s.vault_path.exists() {
+    let (vault_path, throttle_path, exists) = {
+        let s = lock_state(&state);
+        (s.vault_path.clone(), s.throttle_path.clone(), s.vault_path.exists())
+    };
+    // 防竞态/异常调用清空已有库（审查 P0-3）
+    if exists {
         return Err("密码库已存在，如需更换密码请使用设置中的「修改主密码」".into());
     }
-    crypto::create_empty_vault(&s.vault_path, &password, None)?;
-
-    // 创建成功后直接进入编辑状态
-    s.master_password = Some(password.clone());
-    s.content = Some(String::new());
-
-    // 重置节流
-    let mut auth_mgr = AuthManager::new(&s.throttle_path);
+    crypto::create_empty_vault(&vault_path, &password, None)?;
+    let mut auth_mgr = AuthManager::new(&throttle_path);
     auth_mgr.reset();
-
+    let mut s = lock_state(&state);
+    s.master_password = Some(password);
+    s.content = Some(String::new());
     Ok("密码库创建成功".into())
 }
-
 /// 解锁密码库
 #[tauri::command]
 fn unlock(
     password: String,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    // 短临界区（安全-1）：只取路径快照即放锁，Argon2 在锁外执行——
+    // 解锁期间节流轮询/自动保存等 IPC 不再被阻塞
+    let (vault_path, backup_path, keyfile_path, share_path, throttle_path) = {
+        let s = lock_state(&state);
+        (s.vault_path.clone(), s.backup_path.clone(), s.keyfile_path.clone(),
+         s.share_path.clone(), s.throttle_path.clone())
+    };
 
-    // 检查节流
-    let mut auth_mgr = AuthManager::new(&s.throttle_path);
+    let mut auth_mgr = AuthManager::new(&throttle_path);
     if auth_mgr.is_locked() {
         let secs = auth_mgr.remaining_lockout();
-        return Err(format!("已锁定，请 {} 秒后重试", secs));
+        // 错误码契约（安全-4）：LOCKED:秒|文案
+        return Err(format!("LOCKED:{}|已锁定，请 {} 秒后重试", secs, secs));
     }
 
     // 二因子：密钥文件存在则先取出（DPAPI 失败直接报错，不消耗尝试次数）
-    let kf = match read_keyfile(&s.keyfile_path) {
+    let kf = match read_keyfile(&keyfile_path) {
         Ok(k) => k,
         Err(e) => return Err(e),
     };
 
-    // 尝试解密（成功即缓存会话密钥，后续保存免重复派生）
-    match crypto::decrypt_file_take_key(&s.vault_path, &password, kf.as_deref()) {
-        Ok((plaintext, vk)) => {
-            auth_mgr.reset();
-            s.keyfile = kf;
-            s.vault_key = Some(vk);
-
-            // 自动备份：每次解锁时保存上一份快照到 AppData（覆盖式）
-            let _ = std::fs::copy(&s.vault_path, &s.backup_path);
-
-            s.master_password = Some(password.clone());
-            s.content = Some(plaintext.clone());
-            // 加载分享身份（文件缺失=未初始化，损坏=警告不阻断）
-            s.identity = share::load_identity(&s.share_path, &password, s.keyfile.as_deref())
-                .unwrap_or_else(|_| None);
-            Ok(plaintext)
-        }
+    // KDF + 解密（锁外，约 2 秒）
+    let (plaintext, vk) = match crypto::decrypt_file_take_key(&vault_path, &password, kf.as_deref()) {
+        Ok(x) => x,
         Err(e) => {
             auth_mgr.record_failure();
             let remaining = auth_mgr.remaining_attempts();
             if auth_mgr.is_locked() {
-                Err(format!("错误次数过多，已锁定 10 分钟"))
-            } else {
-                Err(format!("{}（剩余 {} 次机会）", e, remaining))
+                return Err("LOCKED:600|错误次数过多，已锁定 10 分钟".into());
             }
+            return Err(format!("{}（剩余 {} 次机会）", e, remaining));
+        }
+    };
+
+    // 分享身份：复用会话密钥（单次 KDF，效率-1）；旧格式回退派生并标记迁移
+    let (identity, need_migrate) =
+        share::load_identity_smart(&share_path, &vk, &password, kf.as_deref());
+
+    // 短临界区：提交会话状态
+    {
+        let mut s = lock_state(&state);
+        auth_mgr.reset();
+        s.keyfile = kf;
+        s.vault_key = Some(vk);
+        s.master_password = Some(password);
+        s.content = Some(plaintext.clone());
+        s.identity = identity;
+        // 自动备份：每次解锁时保存上一份快照（覆盖式）
+        let _ = std::fs::copy(&vault_path, &backup_path);
+    }
+
+    // 旧格式身份文件重写为"与会话库同 salt"，此后解锁永久单次 KDF
+    if need_migrate {
+        let s = lock_state(&state);
+        if let (Some(id), Some(vk)) = (&s.identity, &s.vault_key) {
+            let _ = share::save_identity_with_key(&share_path, vk, id);
         }
     }
-}
 
+    Ok(plaintext)
+}
 /// 保存内容（加密写盘）
 #[tauri::command]
 fn save_content(
     content: String,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
     let pw = s
         .master_password
         .as_ref()
@@ -252,24 +258,10 @@ fn save_content(
     Ok("saved".into())
 }
 
-/// 获取当前内容（已解锁时）
-#[tauri::command]
-fn get_content(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let s = state.lock().unwrap();
-    s.content.clone().ok_or("未解锁".into())
-}
-
-/// 是否已解锁
-#[tauri::command]
-fn is_unlocked(state: State<'_, Mutex<AppState>>) -> bool {
-    let s = state.lock().unwrap();
-    s.master_password.is_some()
-}
-
 /// 手动锁定（清内存）
 #[tauri::command]
 fn lock_vault(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
     s.lock();
     Ok("已锁定".into())
 }
@@ -277,7 +269,7 @@ fn lock_vault(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
 /// 获取节流状态
 #[tauri::command]
 fn get_throttle_status(state: State<'_, Mutex<AppState>>) -> ThrottleStatus {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let mut auth_mgr = AuthManager::new(&s.throttle_path);
     let locked = auth_mgr.is_locked();
     ThrottleStatus {
@@ -297,7 +289,7 @@ fn check_password_strength(password: String) -> Result<String, String> {
 /// 获取应用信息（路径）
 #[tauri::command]
 fn get_app_info(state: State<'_, Mutex<AppState>>) -> AppInfo {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     AppInfo {
         vault_path: s.vault_path.display().to_string(),
         backup_path: s.backup_path.display().to_string(),
@@ -315,35 +307,33 @@ struct AppInfo {
 /// 是否存在备份文件
 #[tauri::command]
 fn has_backup(state: State<'_, Mutex<AppState>>) -> bool {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     s.backup_path.exists()
 }
 
 /// 从备份恢复（用当前主密码解密备份文件）
 #[tauri::command]
 fn restore_backup(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
-    if !s.backup_path.exists() {
+    let (backup_path, vault_path, pw, kf, exists) = {
+        let s = lock_state(&state);
+        (s.backup_path.clone(), s.vault_path.clone(), s.master_password.clone(),
+         s.keyfile.clone(), s.backup_path.exists())
+    };
+    if !exists {
         return Err("没有可用的备份".into());
     }
-    let pw = s
-        .master_password
-        .as_ref()
-        .ok_or("未解锁，无法恢复")?
-        .clone();
-
-    // 尝试用当前密码解密备份
-    let content = crypto::decrypt_file(&s.backup_path, &pw, s.keyfile.as_deref())
+    let pw = pw.ok_or("未解锁，无法恢复")?;
+    // 锁外解密并拿到备份文件的会话密钥（1 次 KDF）
+    let (content, vk) = crypto::decrypt_file_take_key(&backup_path, &pw, kf.as_deref())
         .map_err(|_| "备份文件无法解密（密码可能已变更）".to_string())?;
-
-    // 覆盖当前 vault
-    std::fs::copy(&s.backup_path, &s.vault_path)
+    std::fs::copy(&backup_path, &vault_path)
         .map_err(|e| format!("恢复失败: {e}"))?;
-
+    // vault 已与备份同字节，会话密钥同步指向它（否则后续保存会用旧 salt 写回）
+    let mut s = lock_state(&state);
     s.content = Some(content.clone());
+    s.vault_key = Some(vk);
     Ok(content)
 }
-
 // ── 迁移包 ────────────────────────────────────────────
 
 /// 简易 base64 编码
@@ -408,7 +398,7 @@ fn export_migration_package(
         return Err("迁移密码至少 8 位".into());
     }
 
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
 
     // 读取 vault 文件原始字节
     let vault_bytes = std::fs::read(&s.vault_path)
@@ -482,7 +472,7 @@ fn import_migration_package(
         return Err("迁移包内的密码库数据格式无效，已取消导入".into());
     }
 
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
 
     // 覆盖前先把当前 vault 备份一份（现场保护：导错包可回退）
     if s.vault_path.exists() {
@@ -542,14 +532,14 @@ fn import_migration_package(
 /// 是否存在导入前备份
 #[tauri::command]
 fn has_preimport_backup(state: State<'_, Mutex<AppState>>) -> bool {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     s.preimport_path.exists()
 }
 
 /// 回退到导入迁移包之前的密码库
 #[tauri::command]
 fn restore_preimport_backup(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
     if !s.preimport_path.exists() {
         return Err("没有导入前备份".into());
     }
@@ -570,44 +560,62 @@ fn change_master_password(
 ) -> Result<String, String> {
     auth::AuthManager::check_strength(&new_password, relaxed.unwrap_or(false))?;
 
-    let mut s = state.lock().unwrap();
-    let same = s
-        .master_password
-        .as_ref()
-        .map(|cur| cur == &old_password)
-        .unwrap_or(false);
-    if !s.master_password.is_some() {
+    // 短临界区：快照即放锁（安全-1：KDF 出锁）
+    let (vault_path, backup_path, share_path, keyfile, content, identity, unlocked) = {
+        let s = lock_state(&state);
+        (s.vault_path.clone(), s.backup_path.clone(), s.share_path.clone(),
+         s.keyfile.clone(), s.content.clone(), s.identity.clone(), s.master_password.is_some())
+    };
+    if !unlocked {
         return Err("未解锁，无法修改密码".into());
     }
-    if !same {
+    let content = content.ok_or("未解锁，无法修改密码")?;
+
+    // 锁外验证旧密码（对磁盘库验证，比内存比对更可靠——1 次 KDF）
+    if !crypto::verify_password(&vault_path, &old_password, keyfile.as_deref()) {
         return Err("原密码不正确".into());
     }
 
-    // 用新密码重新加密当前内容（新 salt + 新 nonce 在 encrypt_and_save 内生成）
-    let content = s.content.clone().ok_or("未解锁，无法修改密码")?;
-    crypto::encrypt_and_save(&s.vault_path, &new_password, s.keyfile.as_deref(), &content)?;
-    // 重新缓存会话密钥（新密码+新salt）；失败则作废缓存——后续保存走"现派生"慢路径，
-    // 绝不允许陈旧密钥继续写盘（审查 P0-1：陈旧 vault_key 会把库写回旧密码加密）
-    match crypto::decrypt_file_take_key(&s.vault_path, &new_password, s.keyfile.as_deref()) {
-        Ok((_, vk)) => s.vault_key = Some(vk),
-        Err(_) => s.vault_key = None,
+    // 锁外派生新密钥并写盘一次完成（省旧实现"写后读回再派生"的第 3 次 KDF）
+    let vk = crypto::encrypt_and_save_take_key(&vault_path, &new_password, keyfile.as_deref(), &content)?;
+
+    // 身份文件用新会话密钥重写（与会话库同 salt，保持解锁单次 KDF）
+    let mut warn = String::new();
+    if let Some(ref id) = identity {
+        if let Err(e) = share::save_identity_with_key(&share_path, &vk, id) {
+            warn = format!("（警告：分享身份更新失败: {e}）");
+        }
     }
 
-    // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
-    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
-
-    // 分享身份文件用旧密码加密过：用新密码重写（若存在）
-    if s.identity.is_some() {
-        let id = s.identity.as_ref().unwrap();
-        share::save_identity(&s.share_path, &new_password, s.keyfile.as_deref(), id)?;
+    // 短临界区：一次性提交（先失败的路径不会留下"盘新内存旧"）
+    {
+        let mut s = lock_state(&state);
+        if let Some(ref mut cur) = s.master_password {
+            cur.zeroize();
+        }
+        s.master_password = Some(new_password);
+        s.vault_key = Some(vk);
     }
+    let _ = std::fs::copy(&vault_path, &backup_path);
 
-    // 内存中的密码槽替换为新密码（先清零旧值，避免明文驻留两份）
-    if let Some(ref mut cur) = s.master_password {
-        cur.zeroize();
-    }
-    s.master_password = Some(new_password);
-    Ok("主密码已修改".into())
+    Ok(format!("主密码已修改{}", warn))
+}
+/// 中毒容错加锁（安全-2）：持锁线程 panic 毒化后取回内部数据继续服务，
+/// 而非连锁 panic（panic=abort 下 = 进程崩溃 + Drop/zeroize 被跳过）
+fn lock_state(state: &Mutex<AppState>) -> std::sync::MutexGuard<'_, AppState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// abort 前把 panic 落盘（安全-2）：尽力保留现场；敏感缓冲的清零依赖各命令的
+/// 显式 zeroize / VaultKey::Drop，hook 本身不做跨模块内存遍历（无全局注册表，避免虚假承诺）
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(d) = dirs::data_local_dir() {
+            let dir = d.join("PasswordNote");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("panic.log"), format!("[{}] {info}\n", chrono_now()));
+        }
+    }));
 }
 
 /// 简单时间戳（无需额外依赖）
@@ -645,7 +653,7 @@ fn save_contacts(path: &PathBuf, contacts: &serde_json::Value) -> Result<(), Str
 /// 分享状态：身份公钥/指纹 + 联系人列表
 #[tauri::command]
 fn share_status(state: State<'_, Mutex<AppState>>) -> Result<ShareStatus, String> {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     match &s.identity {
         Some(id) => Ok(ShareStatus {
             has_identity: true,
@@ -665,7 +673,7 @@ fn share_status(state: State<'_, Mutex<AppState>>) -> Result<ShareStatus, String
 /// 初始化分享身份（首次使用）
 #[tauri::command]
 fn share_init(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
     if s.identity.is_some() {
         return Err("分享身份已存在".into());
     }
@@ -705,7 +713,7 @@ fn share_add_contact(
         return Err("联系人名称不能为空".into());
     }
 
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let mut contacts = load_contacts(&s.contacts_path);
     let list = contacts.as_array_mut().ok_or("联系人文件损坏")?;
     // 同一公钥=同一身份：命中旧条目时提示"更新"而非静默替换
@@ -731,7 +739,7 @@ fn share_add_contact(
 /// 删除联系人
 #[tauri::command]
 fn share_remove_contact(key_id: String, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let mut contacts = load_contacts(&s.contacts_path);
     let list = contacts.as_array_mut().ok_or("联系人文件损坏")?;
     list.retain(|c| c["key_id"] != serde_json::json!(key_id));
@@ -753,7 +761,7 @@ fn share_encrypt(
     if text.len() > 100_000 {
         return Err("内容过长（>100KB），请分段分享".into());
     }
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let contacts = load_contacts(&s.contacts_path);
     let c = contacts
         .as_array()
@@ -773,7 +781,7 @@ fn share_decrypt(
     if envelope.len() > 4_000_000 {
         return Err("密文过大（>4MB），拒绝处理".into());
     }
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let id = s.identity.as_ref().ok_or("尚未初始化分享身份，请先在设置中创建")?;
     let mut r = share::decrypt(id, &envelope)?;
     // 指纹对照联系人表 → 显示名字
@@ -798,7 +806,7 @@ fn share_decrypt(
 /// 重置分享身份（作废旧私钥，旧密文将无法解密）
 #[tauri::command]
 fn share_reset(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
+    let mut s = lock_state(&state);
     let pw = s.master_password.clone().ok_or("未解锁，无法重置")?;
     let id = share::ShareIdentity::generate();
     share::save_identity(&s.share_path, &pw, s.keyfile.as_deref(), &id)?;
@@ -846,9 +854,11 @@ fn load_settings(state: &AppState) -> AppSettings {
 
 #[tauri::command]
 fn get_settings(state: State<'_, Mutex<AppState>>) -> serde_json::Value {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let fresh = !settings_path(&s).exists();
-    serde_json::json!({ "settings": load_settings(&s), "fresh": fresh })
+    // default_url：官方更新源单一来源（债务-3），前端不再硬编码
+    serde_json::json!({ "settings": load_settings(&s), "fresh": fresh,
+                        "default_url": AppSettings::default().update_url })
 }
 
 /// 增量更新设置并立即落盘（前端改动即调用，无需保存按钮）
@@ -857,7 +867,7 @@ fn set_settings(
     patch: serde_json::Value,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<serde_json::Value, String> {
-    let s = state.lock().unwrap();
+    let s = lock_state(&state);
     let mut cur = load_settings(&s);
     if let Some(v) = patch.get("updateUrl").and_then(|x| x.as_str()) {
         let v = v.trim().to_string();
@@ -882,11 +892,6 @@ fn set_settings(
     Ok(serde_json::to_value(&cur).map_err(|e| e.to_string())?)
 }
 
-#[tauri::command]
-fn get_update_url(state: State<'_, Mutex<AppState>>) -> String {
-    load_settings(&state.lock().unwrap()).update_url
-}
-
 #[derive(serde::Serialize)]
 struct RemoteUpdate {
     version: String,
@@ -898,7 +903,7 @@ struct RemoteUpdate {
 /// 用系统 curl 抓取更新清单（无新增依赖）；URL 空/拉不到/无新版 → Ok(None) 静默
 #[tauri::command]
 fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<RemoteUpdate>, String> {
-    let url_of_manifest = load_settings(&state.lock().unwrap()).update_url;
+    let url_of_manifest = load_settings(&lock_state(&state)).update_url;
     if url_of_manifest.is_empty() {
         return Ok(None);
     }
@@ -917,6 +922,10 @@ fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<Remot
         return Ok(None);
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "清单格式无效")?;
+    // 更新签名钩子（安全-6 预留）：manifest 信任的最终锚点。
+    // TODO(待拍板)：Ed25519——发布脚本用私钥对清单签名，私钥存 U 盘/异机；
+    // 应用内置公钥验签，验不过拒绝更新。当前为空实现，接入只改本函数。
+    verify_manifest_signature(&v)?;
     let version = v["version"].as_str().ok_or("清单缺少 version")?;
     let parsed = extract_version(version).ok_or("清单版本号格式无效")?;
     if parsed <= current_version() {
@@ -957,7 +966,7 @@ fn download_and_install(
     }
     // 信任链下沉到后端（三轮审查）：不依赖前端诚信——即使 WebView 被注入，
     // 也只能从"当前配置的更新源"同一主机下载安装包
-    let manifest_url = load_settings(&state.lock().unwrap()).update_url;
+    let manifest_url = load_settings(&lock_state(&state)).update_url;
     let host_of = |u: &str| -> String {
         u.trim_start_matches("https://")
             .split('/').next().unwrap_or("")
@@ -1081,7 +1090,12 @@ fn enforce_single_instance() {
             std::mem::forget(listener);
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // 已有实例在运行：静默退出
+            // 已有实例在运行：明确提示再退出（三轮任务书：不得静默消失）
+            #[cfg(windows)]
+            unsafe {
+                msg_box("小小记录本已在运行中。\n请检查任务栏或已有窗口。", "小小记录本");
+            }
+            let _ = e;
             std::process::exit(0);
         }
         Err(_) => {
@@ -1090,6 +1104,17 @@ fn enforce_single_instance() {
     }
 }
 
+
+/// 系统弹窗（user32 MessageBoxW，零依赖 FFI，与 DPAPI 同款写法）
+#[cfg(windows)]
+unsafe fn msg_box(text: &str, title: &str) {
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let c: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x40); // MB_ICONINFORMATION
+}
 
 // ── DPAPI（CryptProtectData，用户级）：密钥文件绑定本机当前 Windows 账户 ──
 // 拷走 kf.dat 到其他机器/账户无法解出 → 离机爆破连二因子都拿不到。
@@ -1197,10 +1222,7 @@ fn write_keyfile(path: &PathBuf, raw: &[u8]) -> Result<(), String> {
 
 /// 关窗兜底：把后端已知的最新内容同步落盘（正常路径由前端 onCloseRequested 先 flush）
 fn flush_on_exit(state: &Mutex<AppState>) {
-    let s = match state.lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
+    let s = lock_state(state);
     let (Some(pw), Some(content)) = (s.master_password.clone(), s.content.clone()) else {
         return;
     };
@@ -1225,7 +1247,7 @@ fn app_ready(app: tauri::AppHandle) {
 /// 本地更新安装：只允许安装 check_local_update 刚扫描登记过的那个包（P0-4 受控入口）
 #[tauri::command]
 fn install_local_update(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let pkg = state.lock().unwrap().last_update_pkg.clone().ok_or("未找到可用的更新包，请重新检查")?;
+    let pkg = lock_state(&state).last_update_pkg.clone().ok_or("未找到可用的更新包，请重新检查")?;
     if !pkg.exists() {
         return Err("更新包已不存在，请重新放入后再次检查".into());
     }
@@ -1240,60 +1262,81 @@ struct KeyfileStatus {
 
 #[tauri::command]
 fn keyfile_status(state: State<'_, Mutex<AppState>>) -> KeyfileStatus {
-    KeyfileStatus { enabled: state.lock().unwrap().keyfile_path.exists() }
+    KeyfileStatus { enabled: lock_state(&state).keyfile_path.exists() }
 }
 
 /// 启用：生成 32 字节随机密钥 → DPAPI 落盘 → 用 密码+密钥 重加密 vault 与身份
 #[tauri::command]
 fn keyfile_enable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
-    let pw = s.master_password.clone().ok_or("未解锁，无法操作")?;
-    if s.keyfile_path.exists() {
+    let (pw, content, vault_path, backup_path, keyfile_path, share_path, identity, exists) = {
+        let s = lock_state(&state);
+        (s.master_password.clone(), s.content.clone(), s.vault_path.clone(),
+         s.backup_path.clone(), s.keyfile_path.clone(), s.share_path.clone(),
+         s.identity.clone(), s.keyfile_path.exists())
+    };
+    let pw = pw.ok_or("未解锁，无法操作")?;
+    if exists {
         return Err("密钥文件已启用".into());
     }
+    let content = content.ok_or("未解锁，无法操作")?;
     let mut raw = vec![0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
-    write_keyfile(&s.keyfile_path, &raw)?;
-    let content = s.content.clone().ok_or("未解锁，无法操作")?;
-    crypto::encrypt_and_save(&s.vault_path, &pw, Some(&raw), &content)?;
-    match crypto::decrypt_file_take_key(&s.vault_path, &pw, Some(&raw)) {
-        Ok((_, vk)) => s.vault_key = Some(vk),
-        Err(_) => s.vault_key = None,
+    // 顺序防锁死：先落 kf.dat → 重加密；重加密失败则删回 kf.dat（库仍是纯密码态）
+    write_keyfile(&keyfile_path, &raw)?;
+    let vk = match crypto::encrypt_and_save_take_key(&vault_path, &pw, Some(&raw), &content) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&keyfile_path);
+            return Err(e);
+        }
+    };
+    if let Some(ref id) = identity {
+        share::save_identity_with_key(&share_path, &vk, id)?;
     }
-    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
-    if let Some(ref id) = s.identity {
-        share::save_identity(&s.share_path, &pw, Some(&raw), id)?;
+    {
+        let mut s = lock_state(&state);
+        s.keyfile = Some(raw);
+        s.vault_key = Some(vk);
     }
-    s.keyfile = Some(raw);
+    let _ = std::fs::copy(&vault_path, &backup_path);
     Ok("密钥文件已启用（绑定本机 Windows 账户）。换电脑务必用导出迁移包转移；单独拷 vault 将无法解锁。".into())
 }
-
 /// 停用：用纯密码重加密并删除密钥文件
 #[tauri::command]
 fn keyfile_disable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let mut s = state.lock().unwrap();
-    let pw = s.master_password.clone().ok_or("未解锁，无法操作")?;
-    if !s.keyfile_path.exists() {
+    let (pw, content, vault_path, backup_path, keyfile_path, share_path, identity, exists, old_kf) = {
+        let s = lock_state(&state);
+        (s.master_password.clone(), s.content.clone(), s.vault_path.clone(),
+         s.backup_path.clone(), s.keyfile_path.clone(), s.share_path.clone(),
+         s.identity.clone(), s.keyfile_path.exists(), s.keyfile.clone())
+    };
+    let pw = pw.ok_or("未解锁，无法操作")?;
+    if !exists {
         return Ok("密钥文件未启用".into());
     }
-    let content = s.content.clone().ok_or("未解锁，无法操作")?;
-    crypto::encrypt_and_save(&s.vault_path, &pw, None, &content)?;
-    match crypto::decrypt_file_take_key(&s.vault_path, &pw, None) {
-        Ok((_, vk)) => s.vault_key = Some(vk),
-        Err(_) => s.vault_key = None,
+    let content = content.ok_or("未解锁，无法操作")?;
+    // 先重加密为纯密码态，再删 kf；删除失败则用内存中的 kf 回滚加密，绝不留"库需 kf 而 kf 已删"
+    let vk = crypto::encrypt_and_save_take_key(&vault_path, &pw, None, &content)?;
+    if let Err(e) = std::fs::remove_file(&keyfile_path) {
+        if let Some(ref kf) = old_kf {
+            let _ = crypto::encrypt_and_save(&vault_path, &pw, Some(kf), &content);
+        }
+        return Err(format!("密钥文件删除失败: {e}"));
     }
-    let _ = std::fs::copy(&s.vault_path, &s.backup_path);
-    if let Some(ref id) = s.identity {
-        share::save_identity(&s.share_path, &pw, None, id)?;
+    if let Some(ref id) = identity {
+        share::save_identity_with_key(&share_path, &vk, id)?;
     }
-    let _ = std::fs::remove_file(&s.keyfile_path);
-    if let Some(ref mut k) = s.keyfile {
-        k.zeroize();
+    {
+        let mut s = lock_state(&state);
+        if let Some(ref mut k) = s.keyfile {
+            k.zeroize();
+        }
+        s.keyfile = None;
+        s.vault_key = Some(vk);
     }
-    s.keyfile = None;
+    let _ = std::fs::copy(&vault_path, &backup_path);
     Ok("密钥文件已停用，恢复单密码模式".into())
 }
-
 // ── 本地更新检测（离线升级）───────────────────────────
 // 用法：把新安装包（文件名含版本号，如 小小记录本_1.2.0_x64-setup.exe）
 // 放到 EXE 同目录（便携安装）或 LOCALAPPDATA\PasswordNote\updates\ 下，
@@ -1385,17 +1428,23 @@ fn check_local_update(state: State<'_, Mutex<AppState>>) -> Option<UpdateInfo> {
     match best {
         Some((v, p)) => {
             // 登记本次发现的包路径，作为 install_local_update 的唯一白名单（P0-4）
-            state.lock().unwrap().last_update_pkg = Some(p.clone());
+            lock_state(&state).last_update_pkg = Some(p.clone());
             Some(UpdateInfo {
                 version: format!("{}.{}.{}", v.0, v.1, v.2),
                 path: p.display().to_string(),
             })
         }
         None => {
-            state.lock().unwrap().last_update_pkg = None;
+            lock_state(&state).last_update_pkg = None;
             None
         }
     }
+}
+
+/// manifest 签名验证钩子（安全-6 预留，当前恒通过）
+fn verify_manifest_signature(_v: &serde_json::Value) -> Result<(), String> {
+    // TODO: Ed25519 验签（公钥编译进应用，私钥离线保管）。方案拍板后在此实现。
+    Ok(())
 }
 
 /// 启动安装器（延迟约 2 秒，等本进程退出释放文件锁）静默覆盖安装 → 退出应用
@@ -1462,6 +1511,7 @@ fn finish_close(app: tauri::AppHandle) -> Result<String, String> {
 // ── 应用入口 ──────────────────────────────────────────
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_hook();
     enforce_single_instance();
 
     tauri::Builder::default()
@@ -1511,12 +1561,9 @@ pub fn run() {
         .manage(Mutex::new(AppState::new()))
         .invoke_handler(tauri::generate_handler![
             vault_exists,
-            get_vault_path,
             create_vault,
             unlock,
             save_content,
-            get_content,
-            is_unlocked,
             lock_vault,
             get_throttle_status,
             check_password_strength,
@@ -1534,7 +1581,6 @@ pub fn run() {
             check_local_update,
             get_settings,
             set_settings,
-            get_update_url,
             check_remote_update,
             download_and_install,
             share_status,

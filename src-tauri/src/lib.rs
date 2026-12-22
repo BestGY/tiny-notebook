@@ -861,8 +861,8 @@ fn set_settings(
     let mut cur = load_settings(&s);
     if let Some(v) = patch.get("updateUrl").and_then(|x| x.as_str()) {
         let v = v.trim().to_string();
-        if !v.is_empty() && !v.starts_with("https://") && !v.starts_with("http://") {
-            return Err("地址需以 https:// 开头".into());
+        if !v.is_empty() && !v.starts_with("https://") {
+            return Err("更新源必须以 https:// 开头（明文源可被中间人投毒，已禁止）".into());
         }
         cur.update_url = v;
     }
@@ -898,10 +898,11 @@ struct RemoteUpdate {
 /// 用系统 curl 抓取更新清单（无新增依赖）；URL 空/拉不到/无新版 → Ok(None) 静默
 #[tauri::command]
 fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<RemoteUpdate>, String> {
-    let url = load_settings(&state.lock().unwrap()).update_url;
-    if url.is_empty() {
+    let url_of_manifest = load_settings(&state.lock().unwrap()).update_url;
+    if url_of_manifest.is_empty() {
         return Ok(None);
     }
+    let url = url_of_manifest.clone();
     #[cfg(windows)]
     let mut cmd = std::process::Command::new("curl");
     #[cfg(windows)]
@@ -921,9 +922,22 @@ fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<Remot
     if parsed <= current_version() {
         return Ok(None);
     }
+    let url = v["url"].as_str().ok_or("清单缺少 url")?.to_string();
+    if !url.starts_with("https://") {
+        return Err("更新清单中的下载地址必须为 https".into());
+    }
+    // 信任链收敛：安装包主机必须与清单主机同源——控制清单者无法把下载引向自己的另一台服务器；
+    // 剩余风险仅为"能攻破该主机本身或 TLS"，彻底闭合需 manifest 签名（待拍板）
+    let host_of = |u: &str| -> String {
+        u.trim_start_matches("https://")
+            .split('/').next().unwrap_or("").to_lowercase()
+    };
+    if host_of(&url).split(':').next().unwrap_or("") != host_of(&url_of_manifest).split(':').next().unwrap_or("") {
+        return Err("更新清单被篡改：安装包地址与更新源不同域，已拒绝".into());
+    }
     Ok(Some(RemoteUpdate {
         version: version.to_string(),
-        url: v["url"].as_str().ok_or("清单缺少 url")?.to_string(),
+        url,
         sha256: v["sha256"].as_str().unwrap_or("").to_lowercase(),
         notes: v["notes"].as_str().unwrap_or("").to_string(),
     }))

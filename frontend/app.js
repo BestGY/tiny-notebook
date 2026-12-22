@@ -956,7 +956,11 @@ function toast(msg, type = 'info', duration = 3000) {
   const container = $('toast-container');
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<span class="dot"></span>${msg}`;
+  // 纵深防御：msg 可能含后端错误串，dot 用 DOM 拼装、文本走 textContent（审查 P3-XSS 面）
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  el.appendChild(dot);
+  el.appendChild(document.createTextNode(msg));
   container.appendChild(el);
   setTimeout(() => {
     el.classList.add('out');
@@ -1345,6 +1349,11 @@ $('btn-update-now').addEventListener('click', async () => {
   if (!updatePkgPath) { btn.disabled = false; return; }
   btn.textContent = '正在启动安装...';
   try {
+    // 安装前重扫：弹窗打开期间目录内容可能已变（审查二轮），路径不一致即中止
+    const fresh = await invoke('check_local_update');
+    if (!fresh || fresh.path !== updatePkgPath) {
+      throw '更新包已变化或被替换，已中止。请关闭弹窗重新检查更新。';
+    }
     const msg = await invoke('install_local_update');
     setMsg($('update-msg'), msg, 'success');
     // 立即锁定内存中的明文，然后交给安装流程退出

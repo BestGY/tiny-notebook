@@ -1,7 +1,7 @@
 {
-    "notes":  "多联系人体验修正：重复粘贴同一公钥时明确提示\u0027同一公钥=同一身份\u0027（更名/更新），不再静默替换。",
-    "released":  "2026-12-21 14:45",
+    "notes":  "安全审查修复版：修复外部代码审查发现的全部 5 项 P0（改密密钥缓存陈旧、保存竞态丢编辑、建库竞态清库、更新器任意执行、剪贴板明文残留）及迁移导入原子性、KDF 参数 DoS 钳制、多标签解析健壮性等。建议升级。",
+    "released":  "2026-12-22 09:00",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.5",
-    "sha256":  "ca3b3f173d3091afa0ace93ddd4cfb2337914d73e329806ff4f6f48dca26b7a4"
+    "version":  "1.5.6",
+    "sha256":  "216a0d7eabebaa1fa0bc5b2820f452117434e4cc8f3e3d65046a7739b1f4cd91"
 }

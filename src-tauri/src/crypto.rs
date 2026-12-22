@@ -34,8 +34,13 @@ fn parse_params(bytes: &[u8]) -> (u32, u32, u32) {
     let m = v.get("m").and_then(|x| x.as_u64()).unwrap_or(ARGON2_M as u64) as u32;
     let t = v.get("t").and_then(|x| x.as_u64()).unwrap_or(ARGON2_T as u64) as u32;
     let p = v.get("p").and_then(|x| x.as_u64()).unwrap_or(ARGON2_P as u64) as u32;
-    // 合理性钳制，防止被篡改的头触发超大内存分配
-    (m.clamp(8192, 4_194_304), t.clamp(1, 20), p.clamp(1, 32))
+    // Argon2 规范约束 m >= 8*p（KiB vs 并行度）：用原始值检查，不满足视为损坏头
+    if (m as u64) < 8 * (p as u64) {
+        return fallback;
+    }
+    // 合理性钳制：防被篡改的头触发超大内存分配（旧上限 4GiB/20 轮/32 线程可被
+    // 恶意文件头诱导 OOM）。默认 256MB/5/4，上限留约 4 倍余量给未来调参。
+    (m.clamp(65536, 1_048_576), t.clamp(1, 10), p.clamp(1, 8))
 }
 
 /// Argon2id 密钥派生 → 32 字节 AES-256 密钥
@@ -60,6 +65,30 @@ fn derive_key(
     ikm.zeroize();
     r.map_err(|e| format!("密钥派生失败: {e}"))?;
     Ok(key)
+}
+
+
+/// 原子写：随机临时名 + fsync + rename（防崩溃截断库、防固定 .tmp 名残留/竞争）
+fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let mut rnd = [0u8; 4];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+    let tmp = path.with_extension(format!("tmp.{:08x}", u32::from_le_bytes(rnd)));
+    let r = (|| -> Result<(), String> {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        f.write_all(data).map_err(|e| format!("写入临时文件失败: {e}"))?;
+        f.sync_all().map_err(|e| format!("落盘失败: {e}"))?;
+        drop(f);
+        fs::rename(&tmp, path).map_err(|e| format!("替换文件失败: {e}"))?;
+        Ok(())
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// 会话级密钥缓存：解锁时派生一次，保存复用（同 salt 同参数 + 每次新随机 nonce）。
@@ -115,8 +144,15 @@ pub fn decrypt_file_take_key(
     let result = cipher.decrypt(nonce, ciphertext);
     match result {
         Ok(plaintext) => {
-            let text = String::from_utf8(plaintext).map_err(|e| format!("内容解码失败: {e}"))?;
-            Ok((text, VaultKey { key, salt, params: (m, t, p) }))
+            match String::from_utf8(plaintext) {
+                Ok(text) => Ok((text, VaultKey { key, salt, params: (m, t, p) })),
+                Err(e) => {
+                    // 此路径密钥未移交 VaultKey，必须手动清零（否则明文密钥驻留内存）
+                    key.zeroize();
+                    secure_mem::munlock_array(&key);
+                    Err(format!("内容解码失败: {e}"))
+                }
+            }
         }
         Err(_) => {
             key.zeroize();
@@ -150,15 +186,7 @@ pub fn encrypt_and_save_with_key(path: &Path, vk: &VaultKey, plaintext: &str) ->
     data.extend_from_slice(&nonce_bytes);
     data.extend_from_slice(&ciphertext);
 
-    // 原子替换（与 encrypt_and_save 同款）
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &data).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("替换文件失败: {e}"))?;
-
-    Ok(())
+    atomic_write(path, &data)
 }
 
 /// 加密并原子保存（写临时文件 → 替换）
@@ -202,15 +230,7 @@ pub fn encrypt_and_save(
     data.extend_from_slice(&nonce_bytes);
     data.extend_from_slice(&ciphertext);
 
-    // 原子替换
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, &data).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("替换文件失败: {e}"))?;
-
-    Ok(())
+    atomic_write(path, &data)
 }
 
 /// 解密文件，返回明文
@@ -322,7 +342,9 @@ pub fn encrypt_migration_package(
     if let Some(parent) = save_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
-    let tmp = save_path.with_extension("tmp");
+    let mut rnd = [0u8; 4];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
+    let tmp = save_path.with_extension(format!("tmp.{:08x}", u32::from_le_bytes(rnd)));
     fs::write(&tmp, &data).map_err(|e| format!("写入迁移包失败: {e}"))?;
     fs::rename(&tmp, save_path).map_err(|e| format!("替换文件失败: {e}"))?;
 
@@ -335,6 +357,11 @@ pub fn decrypt_migration_package(path: &Path, password: &str) -> Result<String, 
 
     if data.len() < 10 || (&data[0..6] != PACK_MAGIC && &data[0..6] != PACK_MAGIC_LEGACY) {
         return Err("非小小记录本迁移包文件".into());
+    }
+    // 与主库一致：校验版本号（旧上限实现漏检）
+    let version = u16::from_le_bytes([data[6], data[7]]);
+    if version != VERSION {
+        return Err(format!("不支持的迁移包版本: {version}"));
     }
 
     let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
@@ -485,9 +512,12 @@ mod tests {
         // 损坏 JSON → 回退默认
         let (m, t, p) = parse_params(b"not json");
         assert_eq!((m, t, p), (ARGON2_M, ARGON2_T, ARGON2_P));
-        // 超大参数 → 钳制
-        let (m, _t, _p) = parse_params(br#"{"m":999999999,"t":3,"p":4}"#);
-        assert_eq!(m, 4_194_304);
+        // 超大参数 → 钳制到安全上限（P1-3：旧上限 4GiB 可被诱导 OOM）
+        let (m, t, p) = parse_params(br#"{"m":999999999,"t":999,"p":999}"#);
+        assert_eq!((m, t, p), (1_048_576, 10, 8));
+        // m < 8*p → 视为损坏头回退默认（Argon2 规范约束：32 < 8×8）
+        let (m, t, p) = parse_params(br#"{"m":32,"t":3,"p":8}"#);
+        assert_eq!((m, t, p), (ARGON2_M, ARGON2_T, ARGON2_P));
     }
 
     #[test]
@@ -495,7 +525,7 @@ mod tests {
         // 手工构造一个使用不同 KDF 参数的文件，验证解密真的读头而不是用编译期常量
         let path = tmp_path("customparams.pwbook");
         let pw = "custom_params_pw";
-        let (m, t, p) = (8192u32, 1u32, 1u32); // 测试用小参数，派生快
+        let (m, t, p) = (65536u32, 1u32, 1u32); // 钳制下限（64MB），t=1 派生快
 
         let mut salt = [0u8; SALT_SIZE];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);

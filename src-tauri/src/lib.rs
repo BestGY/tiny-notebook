@@ -33,6 +33,8 @@ struct AppState {
     keyfile_path: PathBuf,
     /// 解锁期间持有的原始密钥文件字节（锁定即清零）
     keyfile: Option<Vec<u8>>,
+    /// check_local_update 最近发现并登记的更新包路径（install_local_update 白名单）
+    last_update_pkg: Option<PathBuf>,
     /// 会话级派生密钥缓存（解锁派生一次，保存复用；锁定即清零）
     vault_key: Option<crypto::VaultKey>,
     /// 解锁后暂存主密码（用于自动保存），锁定/退出时 zeroize
@@ -93,6 +95,7 @@ impl AppState {
             contacts_path,
             keyfile_path,
             keyfile: None,
+            last_update_pkg: None,
             vault_key: None,
             identity: None,
             master_password: None,
@@ -153,6 +156,10 @@ fn create_vault(
     auth::AuthManager::check_strength(&password, relaxed.unwrap_or(false))?;
 
     let mut s = state.lock().unwrap();
+    // 防竞态/异常调用清空已有库（审查 P0-3）：库已存在则拒绝
+    if s.vault_path.exists() {
+        return Err("密码库已存在，如需更换密码请使用设置中的「修改主密码」".into());
+    }
     crypto::create_empty_vault(&s.vault_path, &password, None)?;
 
     // 创建成功后直接进入编辑状态
@@ -483,12 +490,20 @@ fn import_migration_package(
             .map_err(|e| format!("备份当前密码库失败，已取消导入: {e}"))?;
     }
 
-    // 写入 vault
+    // 先锁定内存（清零旧密码/旧密钥缓存/明文），再写盘——
+    // 保证任何中途失败都不会出现"盘上新库、内存旧凭据继续保存覆盖"的半提交（审查 P1-1）
+    s.lock();
+
+    // 写入 vault（原子替换）
     if let Some(parent) = s.vault_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
-    std::fs::write(&s.vault_path, &vault_bytes)
-        .map_err(|e| format!("写入密码库失败: {e}"))?;
+    let tmp = s.vault_path.with_extension("tmp.import");
+    std::fs::write(&tmp, &vault_bytes).map_err(|e| format!("写入密码库失败: {e}"))?;
+    std::fs::rename(&tmp, &s.vault_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("替换密码库失败: {e}")
+    })?;
 
     // 写回密钥文件（原始字节 → 本机 DPAPI 重新封装）
     if let Some(kf_b64) = payload["files"]["keyfile"].as_str() {
@@ -515,9 +530,6 @@ fn import_migration_package(
             let _ = std::fs::write(&s.throttle_path, &throttle_bytes);
         }
     }
-
-    // 导入的新库与内存中旧密码无关：锁定，避免继续用旧密码保存覆盖新库
-    s.lock();
 
     let exported_at = payload["exported_at"].as_str().unwrap_or("未知");
     Ok(format!(
@@ -574,9 +586,11 @@ fn change_master_password(
     // 用新密码重新加密当前内容（新 salt + 新 nonce 在 encrypt_and_save 内生成）
     let content = s.content.clone().ok_or("未解锁，无法修改密码")?;
     crypto::encrypt_and_save(&s.vault_path, &new_password, s.keyfile.as_deref(), &content)?;
-    // 重新缓存会话密钥（新密码+新salt），后续保存继续免派生
-    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &new_password, s.keyfile.as_deref()) {
-        s.vault_key = Some(vk);
+    // 重新缓存会话密钥（新密码+新salt）；失败则作废缓存——后续保存走"现派生"慢路径，
+    // 绝不允许陈旧密钥继续写盘（审查 P0-1：陈旧 vault_key 会把库写回旧密码加密）
+    match crypto::decrypt_file_take_key(&s.vault_path, &new_password, s.keyfile.as_deref()) {
+        Ok((_, vk)) => s.vault_key = Some(vk),
+        Err(_) => s.vault_key = None,
     }
 
     // 备份快照仍是旧密码加密的：同步刷新，避免"恢复备份"用新密码解不开
@@ -756,6 +770,9 @@ fn share_decrypt(
     envelope: String,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<share::DecryptResult, String> {
+    if envelope.len() > 4_000_000 {
+        return Err("密文过大（>4MB），拒绝处理".into());
+    }
     let s = state.lock().unwrap();
     let id = s.identity.as_ref().ok_or("尚未初始化分享身份，请先在设置中创建")?;
     let mut r = share::decrypt(id, &envelope)?;
@@ -1178,6 +1195,16 @@ fn app_ready(app: tauri::AppHandle) {
     }
 }
 
+/// 本地更新安装：只允许安装 check_local_update 刚扫描登记过的那个包（P0-4 受控入口）
+#[tauri::command]
+fn install_local_update(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let pkg = state.lock().unwrap().last_update_pkg.clone().ok_or("未找到可用的更新包，请重新检查")?;
+    if !pkg.exists() {
+        return Err("更新包已不存在，请重新放入后再次检查".into());
+    }
+    install_update(app, pkg.display().to_string())
+}
+
 // ── 二因子密钥文件命令 ────────────────────────────────
 #[derive(serde::Serialize)]
 struct KeyfileStatus {
@@ -1202,8 +1229,9 @@ fn keyfile_enable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     write_keyfile(&s.keyfile_path, &raw)?;
     let content = s.content.clone().ok_or("未解锁，无法操作")?;
     crypto::encrypt_and_save(&s.vault_path, &pw, Some(&raw), &content)?;
-    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &pw, Some(&raw)) {
-        s.vault_key = Some(vk);
+    match crypto::decrypt_file_take_key(&s.vault_path, &pw, Some(&raw)) {
+        Ok((_, vk)) => s.vault_key = Some(vk),
+        Err(_) => s.vault_key = None,
     }
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
     if let Some(ref id) = s.identity {
@@ -1223,8 +1251,9 @@ fn keyfile_disable(state: State<'_, Mutex<AppState>>) -> Result<String, String> 
     }
     let content = s.content.clone().ok_or("未解锁，无法操作")?;
     crypto::encrypt_and_save(&s.vault_path, &pw, None, &content)?;
-    if let Ok((_, vk)) = crypto::decrypt_file_take_key(&s.vault_path, &pw, None) {
-        s.vault_key = Some(vk);
+    match crypto::decrypt_file_take_key(&s.vault_path, &pw, None) {
+        Ok((_, vk)) => s.vault_key = Some(vk),
+        Err(_) => s.vault_key = None,
     }
     let _ = std::fs::copy(&s.vault_path, &s.backup_path);
     if let Some(ref id) = s.identity {
@@ -1292,7 +1321,7 @@ fn current_version() -> (u32, u32, u32) {
 
 /// 扫描安装目录与更新目录，返回比当前版本新的安装包（取最新）
 #[tauri::command]
-fn check_local_update() -> Option<UpdateInfo> {
+fn check_local_update(state: State<'_, Mutex<AppState>>) -> Option<UpdateInfo> {
     let cur = current_version();
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -1326,14 +1355,26 @@ fn check_local_update() -> Option<UpdateInfo> {
             }
         }
     }
-    best.map(|(v, p)| UpdateInfo {
-        version: format!("{}.{}.{}", v.0, v.1, v.2),
-        path: p.display().to_string(),
-    })
+    match best {
+        Some((v, p)) => {
+            // 登记本次发现的包路径，作为 install_local_update 的唯一白名单（P0-4）
+            state.lock().unwrap().last_update_pkg = Some(p.clone());
+            Some(UpdateInfo {
+                version: format!("{}.{}.{}", v.0, v.1, v.2),
+                path: p.display().to_string(),
+            })
+        }
+        None => {
+            state.lock().unwrap().last_update_pkg = None;
+            None
+        }
+    }
 }
 
 /// 启动安装器（延迟约 2 秒，等本进程退出释放文件锁）静默覆盖安装 → 退出应用
-#[tauri::command]
+/// 内部函数：不再直接暴露为 IPC（审查 P0-4：任意 exe 路径 = RCE）。
+/// 外部仅可经 install_local_update（只接受 check_local_update 刚发现并登记的路径）
+/// 或 download_and_install（sha256 校验后内部调用）。
 fn install_update(app: tauri::AppHandle, package_path: String) -> Result<String, String> {
     let pkg = PathBuf::from(&package_path);
     if !pkg.exists() {
@@ -1425,7 +1466,7 @@ pub fn run() {
                 // 兜底：前端 1.5s 内没有调用 finish_close（如 webview 卡死），由这里强关
                 let w = window.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    std::thread::sleep(std::time::Duration::from_millis(3000));
                     if w.is_visible().unwrap_or(false) {
                         let state = w.state::<Mutex<AppState>>();
                         flush_on_exit(&state);
@@ -1480,7 +1521,7 @@ pub fn run() {
             app_ready,
             keyfile_enable,
             keyfile_disable,
-            install_update,
+            install_local_update,
         ])
         .run(tauri::generate_context!())
         .expect("启动失败");

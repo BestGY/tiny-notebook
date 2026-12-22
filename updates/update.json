@@ -1,7 +1,7 @@
 {
-    "notes":  "更新信任链收紧：更新源强制 HTTPS（堵住明文清单中间人投毒）；清单与安装包强制同源校验；本地包安装前重扫防替换。",
-    "released":  "2026-12-22 09:14",
+    "notes":  "信任链加固（三轮审查）：下载安装的域名校验下沉到后端，WebView 层注入也无法指挥从任意地址下载。",
+    "released":  "2026-12-22 09:34",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.7",
-    "sha256":  "74590b28684ca42a0f2cd48b88515863ab30f0f387387f6c20eca1e512b37aa5"
+    "version":  "1.5.8",
+    "sha256":  "99f06b6077cd7ccff509d330252265928b35f1c1a6d3bec21d36e4c658edfd25"
 }

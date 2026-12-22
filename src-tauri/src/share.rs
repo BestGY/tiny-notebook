@@ -52,6 +52,7 @@ struct IdentityJson {
     created: String,
 }
 
+#[derive(Clone)]
 pub struct ShareIdentity {
     x_prv: [u8; 32],
     ml_dk_bytes: Vec<u8>,
@@ -308,6 +309,41 @@ pub fn decrypt(identity: &ShareIdentity, envelope: &str) -> Result<DecryptResult
 pub fn save_identity(path: &Path, master_password: &str, keyfile: Option<&[u8]>, identity: &ShareIdentity) -> Result<(), String> {
     let json = identity.to_json(&crate::chrono_now());
     crate::crypto::encrypt_and_save(path, master_password, keyfile, &json)
+}
+
+/// 用会话密钥保存身份（无额外 KDF，改密/启停二因子提交时用）
+pub fn save_identity_with_key(path: &Path, vk: &crate::crypto::VaultKey, identity: &ShareIdentity) -> Result<(), String> {
+    let json = identity.to_json(&crate::chrono_now());
+    crate::crypto::encrypt_and_save_with_key(path, vk, &json)
+}
+
+/// 用会话密钥加载身份：解锁全程单次 KDF（安全-1 效率-1）
+pub fn load_identity_with_key(path: &Path, vk: &crate::crypto::VaultKey) -> Result<Option<ShareIdentity>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let json = crate::crypto::decrypt_with_key(path, vk)?;
+    Ok(Some(ShareIdentity::from_json(&json)?))
+}
+
+/// 解锁期加载身份（安全-1/效率-1）：优先复用会话密钥（零额外 KDF）；
+/// 旧格式文件（salt 与会话库不同）回退口令派生并返回 needs_rekey=true，调用方重写后即永久单次 KDF
+pub fn load_identity_smart(
+    path: &Path,
+    vk: &crate::crypto::VaultKey,
+    password: &str,
+    keyfile: Option<&[u8]>,
+) -> (Option<ShareIdentity>, bool) {
+    if !path.exists() {
+        return (None, false);
+    }
+    if let Ok(json) = crate::crypto::decrypt_with_key(path, vk) {
+        return (ShareIdentity::from_json(&json).ok(), false);
+    }
+    match load_identity(path, password, keyfile) {
+        Ok(Some(id)) => (Some(id), true),
+        _ => (None, false),
+    }
 }
 
 pub fn load_identity(path: &Path, master_password: &str, keyfile: Option<&[u8]>) -> Result<Option<ShareIdentity>, String> {

@@ -91,6 +91,52 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     r
 }
 
+
+// ── 统一文件头解析（安全-5：三份重复解析合并；任何入口都校验 MAGIC/VERSION/边界/参数规范）──
+pub(crate) struct VaultHeader {
+    pub salt: Vec<u8>,
+    pub params: (u32, u32, u32),
+    pub nonce: [u8; NONCE_SIZE],
+    pub ct: usize, // 密文起始偏移
+}
+
+pub(crate) fn parse_vault_header(
+    data: &[u8],
+    magics: [&[u8; 6]; 2],
+    kind: &str,
+) -> Result<VaultHeader, String> {
+    if data.len() < 12 || (data[0..6] != *magics[0] && data[0..6] != *magics[1]) {
+        return Err(format!("非小小记录本{kind}文件"));
+    }
+    let version = u16::from_le_bytes([data[6], data[7]]);
+    if version != VERSION {
+        return Err(format!("不支持的{kind}版本: {version}"));
+    }
+    let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
+    if salt_len != SALT_SIZE {
+        return Err(format!("{kind}格式无效（盐长度异常）"));
+    }
+    if data.len() < 12 + salt_len {
+        return Err(format!("{kind}格式无效"));
+    }
+    let params_len = u16::from_le_bytes([data[10 + salt_len], data[11 + salt_len]]) as usize;
+    if params_len > 1024 {
+        return Err(format!("{kind}格式无效（参数段超长）"));
+    }
+    let header_len = 12 + salt_len + params_len;
+    if data.len() < header_len + NONCE_SIZE + 16 {
+        return Err(format!("{kind}内容不完整"));
+    }
+    let mut nonce = [0u8; NONCE_SIZE];
+    nonce.copy_from_slice(&data[header_len..header_len + NONCE_SIZE]);
+    Ok(VaultHeader {
+        salt: data[10..10 + salt_len].to_vec(),
+        params: parse_params(&data[12 + salt_len..header_len]),
+        nonce,
+        ct: header_len + NONCE_SIZE,
+    })
+}
+
 /// 会话级密钥缓存：解锁时派生一次，保存复用（同 salt 同参数 + 每次新随机 nonce）。
 /// 这是 KeePass 等的标准做法——KDF 防的是离线爆破，与会话内保存频率无关。
 /// nonce 绝不复用是 AES-GCM 的硬要求，本结构每次加密都新生成。
@@ -114,27 +160,11 @@ pub fn decrypt_file_take_key(
     keyfile: Option<&[u8]>,
 ) -> Result<(String, VaultKey), String> {
     let data = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
-    if data.len() < 10 || (&data[0..6] != MAGIC && &data[0..6] != MAGIC_LEGACY) {
-        return Err("非小小记录本文件".into());
-    }
-    let version = u16::from_le_bytes([data[6], data[7]]);
-    if version != VERSION {
-        return Err(format!("不支持的文件版本: {version}"));
-    }
-    let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
-    if data.len() < 10 + salt_len + 2 {
-        return Err("文件格式无效".into());
-    }
-    let salt = data[10..10 + salt_len].to_vec();
-    let params_len = u16::from_le_bytes([data[10 + salt_len], data[11 + salt_len]]) as usize;
-    let header_len = 12 + salt_len + params_len;
-    if data.len() < header_len + NONCE_SIZE + 16 {
-        return Err("文件内容不完整".into());
-    }
-    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
-    let rest = &data[header_len..];
-    let nonce_bytes = &rest[..NONCE_SIZE];
-    let ciphertext = &rest[NONCE_SIZE..];
+    let h = parse_vault_header(&data, [MAGIC, MAGIC_LEGACY], "文件")?;
+    let (m, t, p) = h.params;
+    let salt = h.salt.clone();
+    let nonce_bytes = &h.nonce;
+    let ciphertext = &data[h.ct..];
 
     let mut key = derive_key(password, &salt, keyfile, m, t, p)?;
     secure_mem::mlock_array(&key);
@@ -160,6 +190,33 @@ pub fn decrypt_file_take_key(
             Err("无法解锁（主密码错误或文件已损坏/被篡改）".into())
         }
     }
+}
+
+/// 派生 + 写盘一次完成，返回会话密钥（改密/二因子切换用，省"写后读回再派生"的第二次 KDF）
+pub fn encrypt_and_save_take_key(
+    path: &Path,
+    password: &str,
+    keyfile: Option<&[u8]>,
+    plaintext: &str,
+) -> Result<VaultKey, String> {
+    let mut salt = [0u8; SALT_SIZE];
+    rand::thread_rng().fill_bytes(&mut salt);
+    let mut key = derive_key(password, &salt, keyfile, ARGON2_M, ARGON2_T, ARGON2_P)?;
+    secure_mem::mlock_array(&key);
+    let vk = VaultKey { key, salt: salt.to_vec(), params: (ARGON2_M, ARGON2_T, ARGON2_P) };
+    encrypt_and_save_with_key(path, &vk, plaintext)?;
+    Ok(vk)
+}
+
+/// 用会话密钥直接解密附属文件（share.key 等）：解锁全程只需一次 KDF 的基础
+pub fn decrypt_with_key(path: &Path, vk: &VaultKey) -> Result<String, String> {
+    let data = fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let h = parse_vault_header(&data, [MAGIC, MAGIC_LEGACY], "文件")?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&vk.key));
+    let pt = cipher
+        .decrypt(Nonce::from_slice(&h.nonce), &data[h.ct..])
+        .map_err(|_| "解密失败（文件损坏或密钥不符）".to_string())?;
+    String::from_utf8(pt).map_err(|e| format!("内容解码失败: {e}"))
 }
 
 /// 用缓存密钥加密保存（新随机 nonce，同 salt/参数）
@@ -236,35 +293,11 @@ pub fn encrypt_and_save(
 /// 解密文件，返回明文
 pub fn decrypt_file(path: &Path, password: &str, keyfile: Option<&[u8]>) -> Result<String, String> {
     let data = fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
-
-    if data.len() < 10 || (&data[0..6] != MAGIC && &data[0..6] != MAGIC_LEGACY) {
-        return Err("非小小记录本文件".into());
-    }
-
-    let version = u16::from_le_bytes([data[6], data[7]]);
-    if version != VERSION {
-        return Err(format!("不支持的文件版本: {version}"));
-    }
-
-    let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
-    if data.len() < 10 + salt_len + 2 {
-        return Err("文件格式无效".into());
-    }
-    let salt = &data[10..10 + salt_len];
-    let params_len =
-        u16::from_le_bytes([data[10 + salt_len], data[11 + salt_len]]) as usize;
-    let header_len = 12 + salt_len + params_len;
-    // 防止被篡改的 params_len 导致切片越界 panic
-    if data.len() < header_len + NONCE_SIZE + 16 {
-        return Err("文件内容不完整".into());
-    }
-
-    // 从文件头读取 KDF 参数（损坏时回退默认值）
-    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
-    let rest = &data[header_len..];
-
-    let nonce_bytes = &rest[..NONCE_SIZE];
-    let ciphertext = &rest[NONCE_SIZE..];
+    let h = parse_vault_header(&data, [MAGIC, MAGIC_LEGACY], "文件")?;
+    let (m, t, p) = h.params;
+    let salt = &h.salt;
+    let nonce_bytes = &h.nonce;
+    let ciphertext = &data[h.ct..];
 
     let mut key = derive_key(password, salt, keyfile, m, t, p)?;
     // 锁页：防止密钥被换出到磁盘
@@ -339,50 +372,17 @@ pub fn encrypt_migration_package(
     data.extend_from_slice(&nonce_bytes);
     data.extend_from_slice(&ciphertext);
 
-    if let Some(parent) = save_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    let mut rnd = [0u8; 4];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut rnd);
-    let tmp = save_path.with_extension(format!("tmp.{:08x}", u32::from_le_bytes(rnd)));
-    fs::write(&tmp, &data).map_err(|e| format!("写入迁移包失败: {e}"))?;
-    fs::rename(&tmp, save_path).map_err(|e| format!("替换文件失败: {e}"))?;
-
-    Ok(())
+    atomic_write(save_path, &data)
 }
 
 /// 解密迁移包：返回 JSON payload 明文
 pub fn decrypt_migration_package(path: &Path, password: &str) -> Result<String, String> {
     let data = fs::read(path).map_err(|e| format!("读取迁移包失败: {e}"))?;
-
-    if data.len() < 10 || (&data[0..6] != PACK_MAGIC && &data[0..6] != PACK_MAGIC_LEGACY) {
-        return Err("非小小记录本迁移包文件".into());
-    }
-    // 与主库一致：校验版本号（旧上限实现漏检）
-    let version = u16::from_le_bytes([data[6], data[7]]);
-    if version != VERSION {
-        return Err(format!("不支持的迁移包版本: {version}"));
-    }
-
-    let salt_len = u16::from_le_bytes([data[8], data[9]]) as usize;
-    if data.len() < 10 + salt_len + 2 {
-        return Err("迁移包格式无效".into());
-    }
-    let salt = &data[10..10 + salt_len];
-    let params_len =
-        u16::from_le_bytes([data[10 + salt_len], data[11 + salt_len]]) as usize;
-    let header_len = 12 + salt_len + params_len;
-    // 防止被篡改的 params_len 导致切片越界 panic
-    if data.len() < header_len + NONCE_SIZE + 16 {
-        return Err("迁移包内容不完整".into());
-    }
-
-    // 从文件头读取 KDF 参数（损坏时回退默认值）
-    let (m, t, p) = parse_params(&data[12 + salt_len..header_len]);
-    let rest = &data[header_len..];
-
-    let nonce_bytes = &rest[..NONCE_SIZE];
-    let ciphertext = &rest[NONCE_SIZE..];
+    let h = parse_vault_header(&data, [PACK_MAGIC, PACK_MAGIC_LEGACY], "迁移包")?;
+    let (m, t, p) = h.params;
+    let salt = &h.salt;
+    let nonce_bytes = &h.nonce;
+    let ciphertext = &data[h.ct..];
 
     let mut key = derive_key(password, salt, None, m, t, p)?;
     secure_mem::mlock_array(&key);
@@ -457,6 +457,47 @@ mod tests {
         assert!(!verify_password(&path, "bad_pw", None));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_header_parser_boundaries() {
+        // 债务-1/安全-5：统一头解析的边界用例（正常/坏MAGIC/坏版本/盐长异常/参数段超长/截断）
+        let good = {
+            let mut v = MAGIC.to_vec();
+            v.extend_from_slice(&VERSION.to_le_bytes());
+            v.extend_from_slice(&(SALT_SIZE as u16).to_le_bytes());
+            v.extend_from_slice(&[7u8; SALT_SIZE]);
+            let pj = br#"{"m":65536,"t":1,"p":1}"#;
+            v.extend_from_slice(&(pj.len() as u16).to_le_bytes());
+            v.extend_from_slice(pj);
+            v.extend_from_slice(&[0u8; NONCE_SIZE]);
+            v.extend_from_slice(&[0u8; 16]); // 最小密文(含tag)
+            v
+        };
+        let h = parse_vault_header(&good, [MAGIC, MAGIC_LEGACY], "文件").unwrap();
+        assert_eq!(h.salt.len(), SALT_SIZE);
+        assert_eq!(h.params, (65536, 1, 1));
+        assert_eq!(h.ct, good.len() - 16);
+
+        // 坏 MAGIC
+        let mut bad = good.clone(); bad[0] ^= 0xFF;
+        assert!(parse_vault_header(&bad, [MAGIC, MAGIC_LEGACY], "文件").is_err());
+        // 坏 VERSION
+        let mut bad = good.clone(); bad[6] = 9;
+        assert!(parse_vault_header(&bad, [MAGIC, MAGIC_LEGACY], "文件").is_err());
+        // 盐长异常
+        let mut bad = good.clone(); bad[8] = 16;
+        assert!(parse_vault_header(&bad, [MAGIC, MAGIC_LEGACY], "文件").is_err());
+        // 参数段超长（>1024）
+        let mut bad = Vec::new();
+        bad.extend_from_slice(MAGIC);
+        bad.extend_from_slice(&VERSION.to_le_bytes());
+        bad.extend_from_slice(&(SALT_SIZE as u16).to_le_bytes());
+        bad.extend_from_slice(&[7u8; SALT_SIZE]);
+        bad.extend_from_slice(&5000u16.to_le_bytes());
+        assert!(parse_vault_header(&bad, [MAGIC, MAGIC_LEGACY], "文件").is_err());
+        // 截断
+        assert!(parse_vault_header(&good[..good.len() - 20], [MAGIC, MAGIC_LEGACY], "文件").is_err());
     }
 
     #[test]

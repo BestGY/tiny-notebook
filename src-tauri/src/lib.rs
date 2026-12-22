@@ -947,12 +947,25 @@ fn check_remote_update(state: State<'_, Mutex<AppState>>) -> Result<Option<Remot
 #[tauri::command]
 fn download_and_install(
     app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
     url: String,
     sha256: String,
 ) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     if !url.starts_with("https://") {
         return Err("下载地址必须为 https".into());
+    }
+    // 信任链下沉到后端（三轮审查）：不依赖前端诚信——即使 WebView 被注入，
+    // 也只能从"当前配置的更新源"同一主机下载安装包
+    let manifest_url = load_settings(&state.lock().unwrap()).update_url;
+    let host_of = |u: &str| -> String {
+        u.trim_start_matches("https://")
+            .split('/').next().unwrap_or("")
+            .split(':').next().unwrap_or("").to_lowercase()
+    };
+    let src = host_of(&manifest_url);
+    if src.is_empty() || host_of(&url) != src {
+        return Err("下载地址与更新源不同域，已拒绝（防清单外投毒）".into());
     }
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("更新清单缺少有效 sha256，拒绝自动安装".into());

@@ -36,10 +36,15 @@ const tnPrompt = (msg, def) => tnDialog({ message: msg, input: def || '' });
 
 // ── 设置持久化：localStorage 即时恢复 + 后端 settings.json 权威存储 ──
 var _savePatchTimer = null;
+var _pendingPatch = {};
 function persistSettings(patch) {
+  // 合并脏键：多个设置在 400ms 内先后变更时，一次性全量提交（审查 P2-4）
+  Object.assign(_pendingPatch, patch);
   clearTimeout(_savePatchTimer);
   _savePatchTimer = setTimeout(() => {
-    invoke('set_settings', { patch }).catch(() => {});
+    const merged = _pendingPatch;
+    _pendingPatch = {};
+    invoke('set_settings', { patch: merged }).catch(() => {});
   }, 400);
 }
 
@@ -105,14 +110,21 @@ let docs = { __tnote: 1, active: '', tabs: [] };
 function serializeDocs() { return JSON.stringify(docs); }
 
 function parseDocs(raw) {
-  if (raw && raw.indexOf('{"__tnote":1') === 0) {
+  // 结构化判定（审查 P1-6）：先 JSON.parse 再验 __tnote 标记，
+  // 不依赖序列化键顺序/前缀精确匹配；逐 tab 校验字段类型，坏字段补默认
+  if (raw && raw.charAt(0) === '{') {
     try {
       const d = JSON.parse(raw);
-      if (d && Array.isArray(d.tabs) && d.tabs.length) {
+      if (d && d.__tnote === 1 && Array.isArray(d.tabs) && d.tabs.length) {
+        d.tabs = d.tabs.map((t, i) => ({
+          id: (t && typeof t.id === 'string' && t.id) || ('t' + i + Date.now().toString(36)),
+          name: (t && typeof t.name === 'string' && t.name) || ('标签' + (i + 1)),
+          content: (t && typeof t.content === 'string') ? t.content : ''
+        }));
         if (!d.tabs.some(t => t.id === d.active)) d.active = d.tabs[0].id;
         return d;
       }
-    } catch (e) { /* 落到旧版迁移 */ }
+    } catch (e) { /* 非 JSON，按旧版纯文本迁移 */ }
   }
   // 旧版单文档纯文本 → 自动迁移为"默认"标签
   return { __tnote: 1, active: 't1', tabs: [{ id: 't1', name: '默认', content: raw || '' }] };
@@ -548,32 +560,38 @@ function scheduleClipboardClear() {
   }, 30000);
 }
 
+let _saveSeq = 0;
 async function doSave() {
-  if (!state.dirty) return;
+  if (!state.dirty) return true;
   saveStatus.className = 'saving';
   saveStatus.innerHTML = '<span>⟳</span> 保存中...';
+  const seqAtStart = ++_saveSeq;
 
   try {
     commitEditorToTab();
     const payload = serializeDocs();
     const result = await invoke('save_content', { content: payload });
+    // 在途期间用户又改了（seq 前进或序列化结果变化）→ 不清 dirty，交给下一次保存
+    if (seqAtStart !== _saveSeq) { markDirty(); return true; }
     if (result === 'unchanged') {
       state.dirty = false;
       state.savedText = payload;
       saveStatus.className = 'saved';
       saveStatus.innerHTML = '<span>✓</span> 已保存';
-      return;
+      return true;
     }
     state.savedText = payload;
-    state.dirty = false;
+    state.dirty = serializeDocs() !== payload;   // 比较式清脏（审查 P0-2）
     state.lastModified = new Date();
-    saveStatus.className = 'saved';
-    saveStatus.innerHTML = '<span>✓</span> 已保存';
+    saveStatus.className = state.dirty ? 'unsaved' : 'saved';
+    saveStatus.innerHTML = state.dirty ? '<span>●</span> 未保存' : '<span>✓</span> 已保存';
     updateModifiedTime();
+    return true;
   } catch (e) {
     saveStatus.className = 'error';
     saveStatus.innerHTML = '<span>✗</span> 保存失败';
     toast('保存失败: ' + (typeof e === 'string' ? e : '未知错误'), 'danger');
+    return false;   // P1-2：调用方据此决定是否继续锁定
   }
 }
 
@@ -649,10 +667,34 @@ function resetAutoLock() {
 }
 
 async function doLock(auto = false) {
-  if (state.dirty) await doSave();
+  // P2-10：单飞门闩，防自动锁定定时器与手动锁定并发重入
+  if (state.locking) return;
+  state.locking = true;
+  try {
+  // P1-2：保存失败则中止锁定（保留编辑器现场供重试），除非用户明确放弃
+  if (state.dirty) {
+    const ok = await doSave();
+    if (!ok) {
+      const giveUp = await tnDialog({
+        message: '内容保存失败，锁定会丢失未保存的修改。\n建议：重试锁定（先排查磁盘/空间）或明确放弃本次修改。',
+        okText: '放弃并锁定', cancelText: '留在编辑'
+      });
+      if (!giveUp) return;
+    }
+  }
+
+  // P0-5：锁定即清剪贴板（原实现 clearTimeout 后明文永久残留，违反"复制即清"承诺）
+  clearTimeout(state.clipboardTimer);
+  try { await invoke('clear_clipboard'); } catch (e) { /* 尽力而为 */ }
 
   // 调用后端清除内存
   try { await invoke('lock_vault'); } catch (e) { /* ignore */ }
+
+  // P2-8：前端 DOM 同步清明文（后端清零了，textarea/解密结果里还留着）
+  editorText.value = '';
+  const decRes = $('dec-result'); if (decRes) decRes.value = '';
+  const encRes = $('enc-result'); if (encRes) encRes.value = '';
+  lastDecrypted = '';
 
   docs = { __tnote: 1, active: '', tabs: [] };
   state.text = '';
@@ -662,7 +704,6 @@ async function doLock(auto = false) {
   clearInterval(state.autoLockTimer);
   clearInterval(state.saveTimer);
   clearInterval(state.updateTimer);
-  clearTimeout(state.clipboardTimer);
   hideShareBubble();
   closeSearch();
 
@@ -672,6 +713,9 @@ async function doLock(auto = false) {
   showScreen('unlock');
   unlockPw.value = '';
   unlockPw.focus();
+  } finally {
+    state.locking = false;
+  }
 }
 
 $('btn-lock').addEventListener('click', () => doLock(false));
@@ -1301,7 +1345,7 @@ $('btn-update-now').addEventListener('click', async () => {
   if (!updatePkgPath) { btn.disabled = false; return; }
   btn.textContent = '正在启动安装...';
   try {
-    const msg = await invoke('install_update', { packagePath: updatePkgPath });
+    const msg = await invoke('install_local_update');
     setMsg($('update-msg'), msg, 'success');
     // 立即锁定内存中的明文，然后交给安装流程退出
     try { await doLock(false); } catch (e) {}

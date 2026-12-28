@@ -22,3 +22,5 @@ patch_*.py
 updates/*.exe
 # 签名私钥兜底（严禁入库）
 *tinynotebook-sign.key
+# 一次性重构脚本（卫生规则）
+/split_*.py

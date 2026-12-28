@@ -98,6 +98,11 @@ def main():
 
     sh(g, "push", "origin", "master")
     sh(g, "push", "origin", "downloads", "--force")
+    # GitHub 镜像同步（HTTPS+GCM；网络失败不阻断发布，事后补推即可）
+    for args in (["push", "github", "master"], ["push", "github", "downloads", "--force"]):
+        r = subprocess.run([g] + args, cwd=ROOT, capture_output=True)
+        if r.returncode != 0:
+            print("WARN: github %s 失败（网络？稍后手动 git push github master downloads --force）" % args[1])
     print("已发布 v%s  sha256=%s…" % (ver, digest[:12]))
 
 

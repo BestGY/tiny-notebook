@@ -1463,10 +1463,32 @@ fn cleanup_update_tmp() {
     }
 }
 
-/// manifest 签名验证钩子（安全-6 预留，当前恒通过）
-fn verify_manifest_signature(_v: &serde_json::Value) -> Result<(), String> {
-    // TODO: Ed25519 验签（公钥编译进应用，私钥离线保管）。方案拍板后在此实现。
-    Ok(())
+/// 更新清单 Ed25519 验签（信任链最终锚点）：消息 = version|url|sha256|notes|released 的
+/// UTF-8（与 scripts/publish_update.py 严格一致）。签名由离线私钥产出（U盘/备份盘保管），
+/// Gitee 账号或 TLS 被攻破也伪造不出合法 sig。无 sig 字段一律拒绝——发布链自 v1.5.12 起
+/// 清单必须签名；换钥匙 = 改下面公钥常量并发新版（旧版清单会验不过，属预期防降级行为）。
+fn verify_manifest_signature(v: &serde_json::Value) -> Result<(), String> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    // 官方发布公钥（ed25519 32B，hex）。私钥永不入库。
+    const PUBKEY_HEX: &str = "a1171195e7a4cc73694485efe2b97507b034770dc3b26b9878a19f2fbe0e9c90";
+    let sig_b64 = v["sig"].as_str().ok_or("更新清单未签名，已拒绝（自 v1.5.12 起清单必须带官方签名）")?;
+    let sig_bytes = b64_decode(sig_b64).map_err(|_| "清单签名格式无效")?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| "清单签名长度无效")?;
+    let mut pk = [0u8; 32];
+    for i in 0..32 {
+        pk[i] = u8::from_str_radix(&PUBKEY_HEX[i * 2..i * 2 + 2], 16).map_err(|_| "内置公钥异常")?;
+    }
+    let vk = VerifyingKey::from_bytes(&pk).map_err(|_| "内置公钥无效")?;
+    let msg = format!(
+        "{}|{}|{}|{}|{}",
+        v["version"].as_str().unwrap_or(""),
+        v["url"].as_str().unwrap_or(""),
+        v["sha256"].as_str().unwrap_or(""),
+        v["notes"].as_str().unwrap_or(""),
+        v["released"].as_str().unwrap_or("")
+    );
+    vk.verify(msg.as_bytes(), &sig)
+        .map_err(|_| "清单验签失败：可能被篡改或非官方私钥签发，已拒绝更新".into())
 }
 
 /// 启动安装器（延迟约 2 秒，等本进程退出释放文件锁）静默覆盖安装 → 退出应用

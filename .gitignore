@@ -19,3 +19,5 @@ image-*.png
 patch_*.py
 # 安装包不再进 master（走 downloads orphan 分支）
 updates/*.exe
+# 签名私钥兜底（严禁入库）
+*tinynotebook-sign.key

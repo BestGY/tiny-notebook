@@ -7,7 +7,19 @@ import base64, glob, hashlib, json, os, subprocess, sys, datetime, shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPENSSL = r"E:\soft\gyUtil\devUtils\Git\Git\usr\bin\openssl.exe"
-KEYFILE = r"E:\AIWork\keys\tinynotebook-sign.key"
+def find_key():
+    r"""签名私钥自动定位（每台电脑想能发布，拷一次这个 122 字节小文件即可，位置三选一）：
+    1) 环境变量 TN_SIGN_KEY 指定路径  2) E:\AIWork\keys\tinynotebook-sign.key  3) %USERPROFILE%\.tinynotebook\tinynotebook-sign.key
+    注意：私钥绝不提交进仓库（公开仓库）、不发聊天——U盘/内网拷贝传递。"""
+    cands = []
+    if os.environ.get("TN_SIGN_KEY"):
+        cands.append(os.environ["TN_SIGN_KEY"])
+    cands.append(r"E:\AIWork\keys\tinynotebook-sign.key")
+    cands.append(os.path.join(os.path.expanduser("~"), ".tinynotebook", "tinynotebook-sign.key"))
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    sys.exit("找不到签名私钥：把 tinynotebook-sign.key 拷到 E:\\AIWork\\keys\\ 或 %USERPROFILE%\\.tinynotebook\\ （一次性，任一即可）")
 REPO = "https://gitee.com/bestgy2022/tiny-notebook"
 CN = "\u5c0f\u5c0f\u8bb0\u5f55\u672c-\u6700\u65b0\u7248-setup.exe"  # 小小记录本-最新版-setup.exe
 
@@ -33,8 +45,9 @@ def main():
     setup = hits[0]
     print("包:", os.path.basename(setup.encode('utf-8', 'surrogateescape').decode('mbcs', 'replace')) if False else setup)
 
-    if not os.path.exists(KEYFILE):
-        sys.exit("签名私钥不存在: %s（从U盘恢复后重试）" % KEYFILE)
+    if not notes.strip():
+        sys.exit("必须提供更新说明（第二个参数）——防误发空清单")
+    keyfile = find_key()
 
     data = open(setup, "rb").read()
     digest = hashlib.sha256(data).hexdigest()
@@ -52,7 +65,7 @@ def main():
     tmpsig = tmpmsg + ".bin"
     with open(tmpmsg, "wb") as f:
         f.write(msg.encode("utf-8"))
-    subprocess.run([OPENSSL, "pkeyutl", "-sign", "-inkey", KEYFILE, "-rawin", "-in", tmpmsg, "-out", tmpsig], check=True)
+    subprocess.run([OPENSSL, "pkeyutl", "-sign", "-inkey", keyfile, "-rawin", "-in", tmpmsg, "-out", tmpsig], check=True)
     sig = base64.b64encode(open(tmpsig, "rb").read()).decode()
     os.remove(tmpmsg); os.remove(tmpsig)
 

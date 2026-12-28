@@ -1,8 +1,8 @@
 {
-  "version": "1.5.12",
+  "version": "1.5.13",
   "url": "https://gitee.com/bestgy2022/tiny-notebook/raw/downloads/latest-setup.exe",
-  "sha256": "ccf1d1e2094bf701e81fc6341e4d25e4c4d72584e5def7d917d5d880c5b6f1f9",
-  "notes": "修复：v1.5.11 的清单验签未编入应用（命令链短路事故，已修复并端到端验证）。本版起自动更新强制校验 Ed25519 官方签名——无签名或被篡改的更新清单将被拒绝，更新信任链真正闭合。",
-  "released": "2026-12-28 14:39",
-  "sig": "6QcYIizZvZHKuJAV4+m+6qZ6/X9u+C92ueg1PySfGsPZQUjFxKCcvQbUc39GMtR1h9IcSHWwdeHwaN/CazDLDg=="
+  "sha256": "a05beb07963521a1fd565e646eb78085c87b1f852bf41a4c0492a5d5e780b480",
+  "notes": "技术债清零：后端 1600 行大文件按域拆分（行为不变）；保存/锁定返回结构化状态码；新增前端 29 项纯逻辑测试；README 全面刷新。",
+  "released": "2026-12-28 15:04",
+  "sig": "oG0MBEvbon6f4X/5SNHhMyYEAoEMpJpyBV7IM4/KeZBO23PXbLG0HWghNFYnLNuJ2q0ZiASozpehPhxq26/gCA=="
 }

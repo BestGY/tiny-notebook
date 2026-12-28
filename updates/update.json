@@ -1,7 +1,7 @@
 {
-    "notes":  "第三轮任务书：解锁提速（KDF 移出锁+单次派生，慢机器解锁不再卡住全应用）；崩溃防护（锁中毒容错+panic日志）；单实例冲突明确弹窗；错误码契约；文件头解析统一加固；官方更新源地址收敛后端单发；密码强度条接入后端权威校验；搜索替换 Unicode 边界修复。",
-    "released":  "2026-12-22 10:12",
+    "notes":  "体检修复：备份改为双层滚存（误删内容有两次回退机会）；CSP 收紧禁止注入脚本；改密旧密码即时清零；更新残留自动清理。",
+    "released":  "2026-12-28 10:37",
     "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/master/updates/latest-setup.exe",
-    "version":  "1.5.9",
-    "sha256":  "d3727e0c4080938465ab0739ecf29a1cc0872b93db2a621e679353287bd5564d"
+    "version":  "1.5.10",
+    "sha256":  "066f6fa0cafad00398d09ca9a7d79c935e56bb1f6643b4a5ff5f9436acccd6f5"
 }

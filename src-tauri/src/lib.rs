@@ -215,7 +215,8 @@ fn unlock(
         s.master_password = Some(password);
         s.content = Some(plaintext.clone());
         s.identity = identity;
-        // 自动备份：每次解锁时保存上一份快照（覆盖式）
+        // 自动备份：每次解锁时保存上一份快照（先滚存上一代）
+        roll_backup(&backup_path);
         let _ = std::fs::copy(&vault_path, &backup_path);
     }
 
@@ -553,7 +554,7 @@ fn restore_preimport_backup(state: State<'_, Mutex<AppState>>) -> Result<String,
 /// 修改主密码（需已解锁并校验原密码）
 #[tauri::command]
 fn change_master_password(
-    old_password: String,
+    mut old_password: String,
     new_password: String,
     relaxed: Option<bool>,
     state: State<'_, Mutex<AppState>>,
@@ -572,7 +573,9 @@ fn change_master_password(
     let content = content.ok_or("未解锁，无法修改密码")?;
 
     // 锁外验证旧密码（对磁盘库验证，比内存比对更可靠——1 次 KDF）
-    if !crypto::verify_password(&vault_path, &old_password, keyfile.as_deref()) {
+    let old_ok = crypto::verify_password(&vault_path, &old_password, keyfile.as_deref());
+    old_password.zeroize(); // 验证完立即清零，不留第二份明文
+    if !old_ok {
         return Err("原密码不正确".into());
     }
 
@@ -596,12 +599,21 @@ fn change_master_password(
         s.master_password = Some(new_password);
         s.vault_key = Some(vk);
     }
+    roll_backup(&backup_path);
     let _ = std::fs::copy(&vault_path, &backup_path);
 
     Ok(format!("主密码已修改{}", warn))
 }
 /// 中毒容错加锁（安全-2）：持锁线程 panic 毒化后取回内部数据继续服务，
 /// 而非连锁 panic（panic=abort 下 = 进程崩溃 + Drop/zeroize 被跳过）
+/// 覆盖备份前把上一代滚存为 .bak2（两层快照）：误删内容后重新打开应用也还有一次回退机会
+fn roll_backup(backup_path: &std::path::Path) {
+    if backup_path.exists() {
+        let prev = backup_path.with_extension("bak2");
+        let _ = std::fs::rename(backup_path, &prev);
+    }
+}
+
 fn lock_state(state: &Mutex<AppState>) -> std::sync::MutexGuard<'_, AppState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1298,6 +1310,7 @@ fn keyfile_enable(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
         s.keyfile = Some(raw);
         s.vault_key = Some(vk);
     }
+    roll_backup(&backup_path);
     let _ = std::fs::copy(&vault_path, &backup_path);
     Ok("密钥文件已启用（绑定本机 Windows 账户）。换电脑务必用导出迁移包转移；单独拷 vault 将无法解锁。".into())
 }
@@ -1334,6 +1347,7 @@ fn keyfile_disable(state: State<'_, Mutex<AppState>>) -> Result<String, String> 
         s.keyfile = None;
         s.vault_key = Some(vk);
     }
+    roll_backup(&backup_path);
     let _ = std::fs::copy(&vault_path, &backup_path);
     Ok("密钥文件已停用，恢复单密码模式".into())
 }
@@ -1441,6 +1455,14 @@ fn check_local_update(state: State<'_, Mutex<AppState>>) -> Option<UpdateInfo> {
     }
 }
 
+/// 清理更新下载残留（体检项：update-download.exe 装完不删）。
+/// 下次启动时删——上一轮安装器早已退出，文件不再被占用。
+fn cleanup_update_tmp() {
+    if let Some(d) = dirs::data_local_dir() {
+        let _ = std::fs::remove_file(d.join("PasswordNote").join("update-download.exe"));
+    }
+}
+
 /// manifest 签名验证钩子（安全-6 预留，当前恒通过）
 fn verify_manifest_signature(_v: &serde_json::Value) -> Result<(), String> {
     // TODO: Ed25519 验签（公钥编译进应用，私钥离线保管）。方案拍板后在此实现。
@@ -1512,6 +1534,7 @@ fn finish_close(app: tauri::AppHandle) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_hook();
+    cleanup_update_tmp();
     enforce_single_instance();
 
     tauri::Builder::default()

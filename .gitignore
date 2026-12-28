@@ -17,3 +17,5 @@ Thumbs.db
 .DS_Store
 image-*.png
 patch_*.py
+# 安装包不再进 master（走 downloads orphan 分支）
+updates/*.exe

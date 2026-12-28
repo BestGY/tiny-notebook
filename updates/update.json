@@ -1,8 +1,8 @@
 {
-  "version": "1.5.11",
-  "url": "https://gitee.com/bestgy2022/tiny-notebook/raw/downloads/latest-setup.exe",
-  "sha256": "fd3775ac978e45a0f5a07e431f083ec8d13b6c3a7932cc0a7d9ed33783d43f9c",
-  "notes": "",
-  "released": "2026-12-28 13:09",
-  "sig": "QqdBRJXUqGju40YzpqK+9g+MgiVzTC41/EDejO0uq1ql2Ea4Z2zFjpQxRapOrlS6hQ0UME3bREAnLpPOnDy7CQ=="
+    "version":  "1.5.11",
+    "url":  "https://gitee.com/bestgy2022/tiny-notebook/raw/downloads/latest-setup.exe",
+    "sha256":  "fd3775ac978e45a0f5a07e431f083ec8d13b6c3a7932cc0a7d9ed33783d43f9c",
+    "notes":  "Ed25519 更新清单签名上线：更新信任链完全闭合，Gitee 账号或 TLS 被攻破也无法投毒更新。安装包改走 downloads 分支。本版建议从设置页手动下载安装升级（旧版无法验新清单签名属正常设计，装好 1.5.11 后自动更新恢复）。",
+    "released":  "2026-12-28 10:55",
+    "sig":  "C3IqO8bcd52VJnI2gtM8KadbwhTjseZR0XJyzbtxTTAoxFXB2bLPI7iSAltknUn7ViJ112HYF69UZfV8+VnNDA=="
 }

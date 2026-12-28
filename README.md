@@ -4,17 +4,19 @@
 
 ## 下载
 
-直接下载 Windows 安装包（推荐）：前往 [Releases · v1.0.0](https://gitee.com/bestgy2022/tiny-notebook/releases) 页面下载 `TinyNotebook_1.0.0_x64-setup.exe`。
+直接下载 Windows 安装包（推荐）：
+- 国内：[Gitee 发行版](https://gitee.com/bestgy2022/tiny-notebook/releases) 或稳定直链 [`updates/小小记录本-最新版-setup.exe`](https://gitee.com/bestgy2022/tiny-notebook/raw/downloads/latest-setup.exe)
+- 海外：[GitHub Releases](https://github.com/BestGY/tiny-notebook/releases)（附件 `TinyNotebook-<版本>-setup.exe`）
 
 也可以按下方说明从源码自行构建。
 
 ## 界面预览
 
-![编辑器主界面](screenshots/editor.png)
+![本地加密记事本](promo/01_cover.png)
 
-| 设置主密码（首次启动） | 解锁（日常使用） |
+| 多标签编辑与自动保存 | 端到端加密分享 |
 |:---:|:---:|
-| ![设置主密码](screenshots/setup.png) | ![解锁](screenshots/unlock.png) |
+| ![编辑器](screenshots/editor.png) | ![分享](promo/04_share.png) |
 
 ## 特性
 
@@ -32,7 +34,9 @@
   基于 X25519 + ML-KEM-512 混合密钥封装（NIST FIPS 203 抗量子标准）+ AES-256-GCM；
   默认短密文（TNS0，约 200 字符），可勾选抗量子模式（TNS1，约 1100 字符）；
   联系人公钥指纹核对防中间人；分享身份私钥随密码本加密存储，改密/迁移自动跟随
-- **单实例保护**：重复启动自动拒绝，避免多进程互相覆盖数据
+- **单实例保护**：重复启动弹窗提示并退出，避免多进程互相覆盖数据
+- **签名更新链**：应用内自动更新的清单必须携带官方 Ed25519 签名（公钥内置、私钥离线保管），配合强制 HTTPS、清单与安装包同源、安装前重扫——即使发布账号或 TLS 被攻破也无法投毒更新
+- **隐私防护**：窗口防截屏/录屏（SetWindowDisplayAffinity）、复制敏感内容 30 秒自动清剪贴板、失焦隐私遮罩、CSP 禁止注入脚本
 - **关窗兜底保存**：关闭时先由前端落盘，后端在窗口销毁前再兜底写一次
 
 ## 安全设计
@@ -47,10 +51,10 @@
 - **数据格式向下兼容**：v1.1.0 未变更密码库文件格式，v1.0.0 的 `vault.pwbook` 直接用新版打开即可，主密码不变。
 - **库路径自动探测**：若旧版以便携模式（库与 EXE 同目录）运行，升级后仍会优先使用该位置；不会因安装目录变化而"新建空库"。
 - **更新方式**：下载新版本安装包直接覆盖安装即可（NSIS 同产品升级），无需卸载旧版、无需迁移数据。
-- **应用内一键更新（双通道）**：
+- **应用内一键更新（双通道，v1.5.12 起清单强制 Ed25519 验签）**：
   - 本地通道：把新安装包放到 EXE 同目录（或 `%LOCALAPPDATA%\PasswordNote\updates\`），自动检测提示
   - 远程通道：设置中填写更新源地址（如 Gitee 仓库 `updates/update.json` 的 raw 链接）后，启动自动检查；**地址留空 = 完全不联网**，保持零联网默认。发现新版点"立即更新"即应用内下载 → SHA-256 校验 → 静默覆盖安装
-  - 发布方流程：构建后运行 `scripts/publish_update.ps1 -Notes "说明"` 自动算哈希、更新 update.json 并推送
+  - 发布方流程：构建后运行 `python scripts/publish_update.py "说明"`（或 ps1 壳）——自动算哈希、用离线私钥签名清单、update.json 推 master、安装包推 downloads 分支（orphan，历史不累积）
 
 ## 构建
 
@@ -66,8 +70,14 @@ cargo tauri dev
 # 构建安装包（Windows 下生成 NSIS 安装程序）
 cargo tauri build
 
-# 运行单元测试（加密核心与认证节流模块，共 15 项）
+# 运行单元测试（加密/认证/分享/更新解析，共 26 项）
 cargo test
+
+# 前端纯逻辑测试（多标签解析/搜索 Unicode 边界/锁定契约，29 断言）
+node scripts/test_frontend.js
+
+# 发版前命令注册自检（35 个 IPC 命令防漏注册）
+python scripts/check_commands.py
 ```
 
 不安装 Tauri CLI 也可以直接构建调试版可执行文件：
@@ -82,10 +92,15 @@ cargo build
 ```
 frontend/             前端界面（纯 HTML/CSS/JS，无框架）
 src-tauri/
-  src/crypto.rs       AES-256-GCM + Argon2id 加密核心
-  src/auth.rs         认证节流（错误计数持久化、锁定倒计时）
+  src/crypto.rs       AES-256-GCM + Argon2id 加密核心（含统一文件头解析）
+  src/auth.rs         认证节流（错误计数持久化、锁定倒计时）+ 口令强度黑名单
+  src/share.rs        X25519+ML-KEM-512 混合加密分享
   src/secure_mem.rs   mlock 锁页 / munlock 安全内存操作
-  src/lib.rs          Tauri 命令与应用状态管理
+  src/state.rs        应用状态（路径解析、会话密钥、锁定清零）
+  src/encoding.rs     base64 编解码
+  src/platform.rs     Windows 平台层（防截屏/剪贴板/DPAPI/单实例）
+  src/commands/       IPC 命令按域拆分（vault/backup/migration/settings/share/keyfile/update）
+  src/lib.rs          应用入口与命令注册表
   src/main.rs         程序入口
 ```
 

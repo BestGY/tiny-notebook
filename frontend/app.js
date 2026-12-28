@@ -109,6 +109,37 @@ let docs = { __tnote: 1, active: '', tabs: [] };
 
 function serializeDocs() { return JSON.stringify(docs); }
 
+// 搜索匹配（纯函数，scripts/test_frontend.js 直接测试）：
+// Unicode 边界修复（效率-3）——toLowerCase 可能改变码元长度（İ→i̇），索引即失真，
+// 检测到长度变化自动降级为大小写敏感，保证替换位置永远正确
+function findMatches(text, query, caseSensitive) {
+  const out = [];
+  if (!query) return out;
+  let t = caseSensitive ? text : text.toLowerCase();
+  let q = caseSensitive ? query : query.toLowerCase();
+  if (!caseSensitive && (t.length !== text.length || q.length !== query.length)) {
+    t = text; q = query;
+  }
+  let pos = 0;
+  while (true) {
+    const idx = t.indexOf(q, pos);
+    if (idx < 0) break;
+    out.push({ start: idx, end: idx + query.length });
+    pos = idx + 1;
+  }
+  return out;
+}
+
+// LOCKED 契约解析（错误码契约消费端）：后端 LOCKED:秒|文案 → {locked,secs,text}
+function parseLocked(msg) {
+  if (typeof msg === 'string' && msg.startsWith('LOCKED:')) {
+    const bar = msg.indexOf('|');
+    const secs = parseInt(msg.slice(7, bar >= 0 ? bar : undefined), 10) || 0;
+    return { locked: true, secs: secs, text: bar >= 0 ? msg.slice(bar + 1) : '已锁定，请稍后重试' };
+  }
+  return { locked: false, text: msg };
+}
+
 function parseDocs(raw) {
   // 结构化判定（审查 P1-6）：先 JSON.parse 再验 __tnote 标记，
   // 不依赖序列化键顺序/前缀精确匹配；逐 tab 校验字段类型，坏字段补默认
@@ -423,14 +454,10 @@ async function doUnlock() {
     // 检查是否有备份可恢复
     checkBackup();
   } catch (e) {
-    let msg = typeof e === 'string' ? e : '解锁失败';
-    // 错误码契约（安全-4）：后端 LOCKED:秒|文案 → 按前缀分支，不再嗅探中文
-    let locked = false;
-    if (msg.startsWith('LOCKED:')) {
-      const bar = msg.indexOf('|');
-      locked = true;
-      msg = bar >= 0 ? msg.slice(bar + 1) : '已锁定，请稍后重试';
-    }
+    // 错误码契约（安全-4）：后端 LOCKED:秒|文案 → parseLocked 结构化解析
+    const parsed = parseLocked(typeof e === 'string' ? e : '解锁失败');
+    let msg = parsed.text;
+    let locked = parsed.locked;
     setMsg(unlockMsg, msg, 'error');
     unlockPw.value = '';
     unlockPw.focus();
@@ -604,7 +631,7 @@ async function doSave() {
     const result = await invoke('save_content', { content: payload });
     // 在途期间用户又改了（seq 前进或序列化结果变化）→ 不清 dirty，交给下一次保存
     if (seqAtStart !== _saveSeq) { markDirty(); return true; }
-    if (result === 'unchanged') {
+    if (result && result.code === 'unchanged') {   // 错误码契约：结构化返回，文案/协议解耦
       state.dirty = false;
       state.savedText = payload;
       saveStatus.className = 'saved';
@@ -927,21 +954,7 @@ function runSearch() {
     return;
   }
 
-  let t = caseSensitive ? text : text.toLowerCase();
-  let q = caseSensitive ? query : query.toLowerCase();
-  // Unicode 边界修复（效率-3）：toLowerCase 可能改变码元长度（İ→i̇），
-  // 小写串索引不再对应原串 → 降级为大小写敏感，保证替换位置正确
-  if (!caseSensitive && (t.length !== text.length || q.length !== query.length)) {
-    t = text; q = query;
-  }
-
-  let pos = 0;
-  while (true) {
-    const idx = t.indexOf(q, pos);
-    if (idx < 0) break;
-    state.searchMatches.push({ start: idx, end: idx + query.length });
-    pos = idx + 1;
-  }
+  state.searchMatches = findMatches(text, query, caseSensitive);
 
   const count = state.searchMatches.length;
   $('search-count').textContent = count > 0 ? `${count} 个匹配` : '无匹配';

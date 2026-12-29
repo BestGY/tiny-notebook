@@ -24,3 +24,5 @@ updates/*.exe
 *tinynotebook-sign.key
 # 一次性重构脚本（卫生规则）
 /split_*.py
+__pycache__/
+*.pyc

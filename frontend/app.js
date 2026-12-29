@@ -18,13 +18,16 @@ function tnDialog({ message, input = null, okText = '确定', cancelText = '取�
     $('tn-dialog-cancel').textContent = cancelText;
     box.style.display = 'flex';
     if (input !== null) setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    const escCap = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); $('tn-dialog-cancel').click(); } };
     const done = val => {
       box.style.display = 'none';
       $('tn-dialog-ok').onclick = $('tn-dialog-cancel').onclick = null;
       box.onclick = null;
       inp.onkeydown = null;
+      document.removeEventListener('keydown', escCap, true);
       resolve(val);
     };
+    document.addEventListener('keydown', escCap, true);
     $('tn-dialog-ok').onclick = () => done(input === null ? true : (inp.value.trim() || null));
     $('tn-dialog-cancel').onclick = () => done(input === null ? false : null);
     box.onclick = e => { if (e.target === box) done(input === null ? false : null); };
@@ -71,6 +74,11 @@ function persistSettings(patch) {
     // 后端已有设置 → 权威应用
     if (st.theme) applyTheme(st.theme);
     if (st.fontSize && st.fontSize !== fontSize) { fontSize = st.fontSize; applyFontSize(); }
+    if (typeof st.autoLockMinutes === 'number') {
+      autoLockMinutes = st.autoLockMinutes;
+      const sel = $('auto-lock-select');
+      if (sel) sel.value = String(autoLockMinutes);
+    }
     if (typeof st.captureProtect === 'boolean' && st.captureProtect !== captureOn) {
       captureOn = st.captureProtect;
       renderCaptureBtn();
@@ -246,6 +254,8 @@ function cycleTheme() {
 // ── 字号调节（Ctrl+= / Ctrl+- / Ctrl+0，持久化）─────────
 const FONT_MIN = 12, FONT_MAX = 26, FONT_DEF = 14;
 let fontSize = FONT_DEF;
+// 自动锁定分钟数（settings 权威，0=关闭）
+let autoLockMinutes = 5;
 try {
   const saved = parseInt(localStorage.getItem('pwbook-font'), 10);
   if (saved >= FONT_MIN && saved <= FONT_MAX) fontSize = saved;
@@ -590,8 +600,10 @@ editorText.addEventListener('input', () => {
 
 editorText.addEventListener('keydown', resetAutoLock);
 editorText.addEventListener('click', resetAutoLock);
+let _lastMoveReset = 0;
 document.addEventListener('mousemove', () => {
-  if (state.screen === 'editor') resetAutoLock();
+  const now = Date.now();
+  if (now - _lastMoveReset > 2000 && state.screen === 'editor') { _lastMoveReset = now; resetAutoLock(); }
 });
 
 // 复制即清（R9）
@@ -704,10 +716,13 @@ function updateEditorUI() {
   saveStatus.innerHTML = '<span>✓</span> 已保存';
 }
 
-// ── 自动锁定（5 分钟无操作）──────────────────────────
+// ── 自动锁定（无操作 N 分钟，设置页可调/可关）──────────
+function _lockSeconds() { return autoLockMinutes > 0 ? autoLockMinutes * 60 : 0; }
+
 function startAutoLock() {
-  state.autoLockRemaining = 300;
   clearInterval(state.autoLockTimer);
+  if (_lockSeconds() === 0) { autoLockWarn.textContent = ''; return; } // 关闭档：不建计时器
+  state.autoLockRemaining = _lockSeconds();
   state.autoLockTimer = setInterval(() => {
     state.autoLockRemaining--;
     if (state.autoLockRemaining <= 60 && state.autoLockRemaining > 0) {
@@ -722,7 +737,8 @@ function startAutoLock() {
 }
 
 function resetAutoLock() {
-  state.autoLockRemaining = 300;
+  if (_lockSeconds() === 0) return;
+  state.autoLockRemaining = _lockSeconds();
   autoLockWarn.textContent = '';
 }
 
@@ -855,6 +871,8 @@ document.addEventListener('keydown', e => {
     if (state.screen === 'editor') doLock(false);
   }
   if (e.key === 'Escape') {
+    // tn-dialog 置顶在场时由它自己处理（confirm 态焦点不在输入框，此前会穿透关掉背后模态）
+    if ($('tn-dialog').style.display === 'flex') return;
     if (state.searchOpen) closeSearch();
     if (changepwModal.style.display === 'flex') hideChangePwModal();
     if ($('settings-modal').style.display === 'flex') $('settings-modal').style.display = 'none';
@@ -862,6 +880,7 @@ document.addEventListener('keydown', e => {
     if ($('enc-modal').style.display === 'flex') $('enc-modal').style.display = 'none';
     if ($('dec-modal').style.display === 'flex') $('dec-modal').style.display = 'none';
     if (migrationModal.style.display === 'flex') hideMigrationModal();
+    if (updateModal.style.display === 'flex') updateModal.style.display = 'none';
   }
 });
 
@@ -1511,6 +1530,8 @@ function renderSettingsState() {
   const lab = $('font-size-label');
   if (lab) lab.textContent = fontSize + 'px';
   renderCaptureBtn();
+  const als = $('auto-lock-select');
+  if (als) als.value = String(autoLockMinutes);
 }
 
 $('btn-settings').addEventListener('click', () => {
@@ -1518,6 +1539,12 @@ $('btn-settings').addEventListener('click', () => {
   $('settings-modal').style.display = 'flex';
 });
 $('btn-settings-close').addEventListener('click', () => { $('settings-modal').style.display = 'none'; });
+$('auto-lock-select').addEventListener('change', () => {
+  autoLockMinutes = parseInt($('auto-lock-select').value, 10) || 0;
+  persistSettings({ autoLockMinutes: autoLockMinutes });
+  if (state.screen === 'editor') startAutoLock(); // 立即生效（重开计时或停表）
+  toast(autoLockMinutes === 0 ? '已关闭无操作自动锁定' : `无操作 ${autoLockMinutes} 分钟自动锁定`, 'info', 1800);
+});
 $('settings-modal').addEventListener('click', e => {
   if (e.target === $('settings-modal')) $('settings-modal').style.display = 'none';
 });

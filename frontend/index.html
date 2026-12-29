@@ -231,6 +231,14 @@
           <button class="btn btn-ghost" id="btn-changepw">修改主密码</button>
           <span class="status-hint" id="btn-keyfile" style="cursor:pointer; text-decoration: underline dotted; color:var(--fg-muted);" title="二因子：解锁还需要本机密钥文件，拷走数据库将无法爆破">密钥文件·未启用</span>
           <span class="status-hint" id="btn-capture" style="cursor:pointer; text-decoration: underline dotted; color:var(--fg-muted);" title="开启时窗口对截图/录屏工具不可见；调试需要截图时可临时关闭">截屏保护·开</span>
+          <select id="auto-lock-select" class="form-input" style="height:28px; font-size:12px; width:auto; padding:0 6px;" title="无操作多久后自动锁定回解锁页（离开电脑防屏幕暴露）">
+            <option value="0">自动锁定·关</option>
+            <option value="3">无操作 3 分钟锁定</option>
+            <option value="5" selected>无操作 5 分钟锁定</option>
+            <option value="10">无操作 10 分钟锁定</option>
+            <option value="15">无操作 15 分钟锁定</option>
+            <option value="30">无操作 30 分钟锁定</option>
+          </select>
         </span>
       </div>
 

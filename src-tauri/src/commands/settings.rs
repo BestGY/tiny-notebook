@@ -19,6 +19,7 @@ pub(crate) struct AppSettings {
     pub(crate) theme: String,
     pub(crate) font_size: u32,
     pub(crate) capture_protect: bool,
+    pub(crate) auto_lock_minutes: u32,
 }
 
 
@@ -71,6 +72,9 @@ pub fn set_settings(
     if let Some(v) = patch.get("captureProtect").and_then(|x| x.as_bool()) {
         cur.capture_protect = v;
     }
+    if let Some(v) = patch.get("autoLockMinutes").and_then(|x| x.as_u64()) {
+        cur.auto_lock_minutes = (v as u32).min(120); // 0 = 关闭自动锁定
+    }
     let json = serde_json::to_string(&cur).map_err(|e| e.to_string())?;
     std::fs::write(settings_path(&s), json).map_err(|e| e.to_string())?;
     Ok(serde_json::to_value(&cur).map_err(|e| e.to_string())?)
@@ -83,6 +87,7 @@ impl Default for AppSettings {
             theme: "dark".to_string(),
             font_size: 14,
             capture_protect: true,
+            auto_lock_minutes: 5,
         }
     }
 }

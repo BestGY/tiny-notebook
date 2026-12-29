@@ -69,7 +69,7 @@ fn derive_key(
 
 
 /// 原子写：随机临时名 + fsync + rename（防崩溃截断库、防固定 .tmp 名残留/竞争）
-fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
@@ -498,6 +498,41 @@ mod tests {
         assert!(parse_vault_header(&bad, [MAGIC, MAGIC_LEGACY], "文件").is_err());
         // 截断
         assert!(parse_vault_header(&good[..good.len() - 20], [MAGIC, MAGIC_LEGACY], "文件").is_err());
+    }
+
+    // ── 债务-1 故障注入：写盘失败不得损坏原文件，且清理临时文件 ──
+    #[test]
+    fn test_atomic_write_fault_injection() {
+        let path = tmp_path("faultinject.bin");
+        let _ = fs::remove_file(&path);
+        // 正常写
+        atomic_write(&path, b"ORIGINAL").expect("初次写应成功");
+        assert_eq!(fs::read(&path).unwrap(), b"ORIGINAL");
+        // 故障注入①：父目录是已存在的文件 → create_dir_all 失败，原文件不受影响
+        let bogus_dir = tmp_path("iamafile");
+        let _ = fs::remove_file(&bogus_dir);
+        fs::write(&bogus_dir, b"x").unwrap();
+        let bad_target = bogus_dir.join("sub").join("out.bin");
+        assert!(atomic_write(&bad_target, b"NEW").is_err(), "非法目录应报错");
+        assert_eq!(fs::read(&path).unwrap(), b"ORIGINAL", "失败写不得动已有库");
+        // 故障注入②：目标位置被同名目录占据 → rename 必失败（跨平台），原库不动
+        let dirblock = tmp_path("dirblock.bin");
+        let _ = fs::remove_dir(&dirblock);
+        fs::create_dir_all(&dirblock).unwrap();
+        assert!(atomic_write(&dirblock, b"NEW").is_err(), "目标为目录应报错");
+        // 无临时文件残留（tmp.xxxxxxxx 模式，扫 pwbook_test 自身）
+        let scan_dir = tmp_path("probe.bin").parent().unwrap().to_path_buf();
+        let leftovers = fs::read_dir(&scan_dir)
+            .map(|it| it.filter_map(|e| e.ok()).filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with("faultinject.tmp.") || n.starts_with("dirblock.tmp.")
+            }).count())
+            .unwrap_or(0);
+        assert_eq!(leftovers, 0, "失败路径必须清理临时文件");
+        assert_eq!(fs::read(&path).unwrap(), b"ORIGINAL", "全程原库完好");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&bogus_dir);
+        let _ = fs::remove_dir(&dirblock);
     }
 
     #[test]

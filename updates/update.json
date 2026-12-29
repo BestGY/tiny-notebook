@@ -1,8 +1,8 @@
 {
-  "version": "1.5.13",
+  "version": "1.5.14",
   "url": "https://gitee.com/bestgy2022/tiny-notebook/raw/downloads/latest-setup.exe",
-  "sha256": "a05beb07963521a1fd565e646eb78085c87b1f852bf41a4c0492a5d5e780b480",
-  "notes": "技术债清零：后端 1600 行大文件按域拆分（行为不变）；保存/锁定返回结构化状态码；新增前端 29 项纯逻辑测试；README 全面刷新。",
-  "released": "2026-12-28 15:04",
-  "sig": "oG0MBEvbon6f4X/5SNHhMyYEAoEMpJpyBV7IM4/KeZBO23PXbLG0HWghNFYnLNuJ2q0ZiASozpehPhxq26/gCA=="
+  "sha256": "ae8b0ce6cd4c893e14dc5dc124a35b07ae5afcb0ff7c1d353ac2b448d48496c9",
+  "notes": "自动锁定时长可配置（设置页：关闭/3/5/10/15/30 分钟，离开电脑防屏幕暴露随心调）；Esc 关对话框修复；写盘故障注入测试。",
+  "released": "2026-12-29 09:34",
+  "sig": "52zUu0nAzd2IpsIqGvHEV2wc9N+/F2WejL3YSvi3+3cj9/pgpV3V/da9tsljNaTJpbY44jsfvnzdWKl6BeB0CA=="
 }
